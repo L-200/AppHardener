@@ -1,11 +1,23 @@
 """Módulo engine (P2): carregamento do checklist YAML e motor de avaliação de achados."""
 
+from engine.loader import (
+    DEFAULT_CHECKLIST_PATH,
+    ChecklistDefinition,
+    load_checklist,
+    load_checklist_definitions,
+)
+from engine.scoring import (
+    calculate_priority,
+    calculate_priority_score,
+    evaluate,
+)
 
-def load_checklist() -> list[dict]:
-    """Carrega os itens do checklist a partir do YAML e retorna no formato ChecklistItem do contrato."""
-    raise NotImplementedError("A ser implementado por P2 na Fase 1")
-
-
-def evaluate(answers: list[dict]) -> list[dict]:
-    """Recebe lista de respostas (Answer) e retorna achados (Finding) com severidade e prioridade."""
-    raise NotImplementedError("A ser implementado por P2 na Fase 1")
+__all__ = [
+    "DEFAULT_CHECKLIST_PATH",
+    "ChecklistDefinition",
+    "calculate_priority",
+    "calculate_priority_score",
+    "evaluate",
+    "load_checklist",
+    "load_checklist_definitions",
+]
