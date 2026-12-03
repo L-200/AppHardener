@@ -25,6 +25,7 @@ def list_app_findings(
     severidade: SeverityLevel | None = Query(default=None),
     finding_status: FindingStatus | None = Query(default=None, alias="status"),
     item_id: str | None = Query(default=None),
+    categoria: str | None = Query(default=None),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> list[FindingOut]:
     _require_app(conn, app_id)
@@ -34,6 +35,7 @@ def list_app_findings(
         severidade=severidade,
         status=finding_status,
         item_id=item_id,
+        categoria=categoria,
     )
 
 

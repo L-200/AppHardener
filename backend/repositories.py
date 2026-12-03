@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from datetime import datetime, timezone
+from typing import Any
 
 from backend.config import CONTRACTS_DIR
 from backend.schemas import (
@@ -20,6 +21,7 @@ from backend.schemas import (
     FindingStatusUpdate,
     SeverityLevel,
 )
+from engine import evaluate, load_checklist
 
 def _utc_now_iso() -> str:
     # Retorna timestamp UTC
@@ -49,19 +51,27 @@ def _row_to_finding(row: sqlite3.Row) -> FindingOut:
     )
 
 def _load_item_categories() -> dict[str, str]:
-    # Carrega o mapeamento item_id -> categoria do contrato (ou engine quando integrado)
-    checklist_file = CONTRACTS_DIR / "checklist.json"
-    if not checklist_file.exists():
-        return {}
+    """Carrega o mapeamento item_id -> categoria a partir do motor engine/ (com fallback para contracts/)."""
     try:
-        items = json.loads(checklist_file.read_text(encoding="utf-8"))
+        items = load_checklist()
         return {
             str(item["id"]): str(item["categoria"])
             for item in items
             if isinstance(item, dict) and "id" in item and "categoria" in item
         }
     except (OSError, ValueError):
-        return {}
+        checklist_file = CONTRACTS_DIR / "checklist.json"
+        if not checklist_file.exists():
+            return {}
+        try:
+            items = json.loads(checklist_file.read_text(encoding="utf-8"))
+            return {
+                str(item["id"]): str(item["categoria"])
+                for item in items
+                if isinstance(item, dict) and "id" in item and "categoria" in item
+            }
+        except (OSError, ValueError):
+            return {}
 
 # Applications CRUD
 
@@ -132,6 +142,7 @@ def list_findings(
     severidade: SeverityLevel | None = None,
     status: FindingStatus | None = None,
     item_id: str | None = None,
+    categoria: str | None = None,
 ) -> list[FindingOut]:
     query = """
         SELECT id, app_id, item_id, titulo, descricao, severidade, prioridade, status, recomendacao
@@ -149,8 +160,31 @@ def list_findings(
     if item_id is not None:
         query += " AND item_id = ?"
         params.append(item_id)
+    if categoria is not None:
+        target_category = categoria.strip().lower()
+        matching_item_ids = [
+            cid
+            for cid, cat in _load_item_categories().items()
+            if cat.strip().lower() == target_category
+        ]
+        if not matching_item_ids:
+            return []
+        placeholders = ", ".join("?" for _ in matching_item_ids)
+        query += f" AND item_id IN ({placeholders})"
+        params.extend(matching_item_ids)
 
-    query += " ORDER BY prioridade ASC, id ASC;"
+    query += """
+        ORDER BY
+            prioridade ASC,
+            CASE severidade
+                WHEN 'critica' THEN 0
+                WHEN 'alta' THEN 1
+                WHEN 'media' THEN 2
+                WHEN 'baixa' THEN 3
+                ELSE 4
+            END ASC,
+            id ASC;
+    """
     cursor = conn.execute(query, tuple(params))
     return [_row_to_finding(row) for row in cursor.fetchall()]
 
@@ -275,21 +309,189 @@ def list_finding_history(
 def upsert_answers(
     conn: sqlite3.Connection, app_id: int, answers: list[AnswerIn]
 ) -> list[AnswerOut]:
-    now = _utc_now_iso()
+    """Salva respostas do checklist e sincroniza achados gerados por engine.evaluate()."""
+    return upsert_answers_and_sync_findings(conn, app_id, answers)
+
+
+def upsert_answers_and_sync_findings(
+    conn: sqlite3.Connection, app_id: int, answers: list[AnswerIn]
+) -> list[AnswerOut]:
+    """Persiste respostas e gera/atualiza/encerra achados atomicamente via engine.evaluate()."""
+    if not answers:
+        return list_answers(conn, app_id)
+
+    incoming_dicts = [
+        {
+            "app_id": app_id,
+            "item_id": ans.item_id,
+            "resposta": ans.resposta,
+            "origem": ans.origem,
+            "evidencia": ans.evidencia,
+        }
+        for ans in answers
+    ]
+
+    # Valida todos os item_id e calcula os achados via motor P2 antes de alterar o banco
+    evaluated_incoming = evaluate(incoming_dicts)
+    evaluated_by_item: dict[str, dict[str, Any]] = {
+        str(finding["item_id"]): finding for finding in evaluated_incoming
+    }
+
+    previous_answers: dict[str, AnswerOut] = {
+        ans.item_id: ans for ans in list_answers(conn, app_id)
+    }
+    submitted_by_item: dict[str, AnswerIn] = {}
     for ans in answers:
-        conn.execute(
-            """
-            INSERT INTO answers (app_id, item_id, resposta, origem, evidencia, atualizado_em)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(app_id, item_id) DO UPDATE SET
-                resposta = excluded.resposta,
-                origem = excluded.origem,
-                evidencia = excluded.evidencia,
-                atualizado_em = excluded.atualizado_em;
-            """,
-            (app_id, ans.item_id, ans.resposta, ans.origem, ans.evidencia, now),
-        )
-    conn.commit()
+        submitted_by_item[ans.item_id] = ans
+
+    existing_findings_by_item: dict[str, list[FindingOut]] = {}
+    for finding in list_findings(conn, app_id):
+        if finding.item_id:
+            existing_findings_by_item.setdefault(finding.item_id, []).append(finding)
+
+    now = _utc_now_iso()
+    try:
+        for ans in answers:
+            conn.execute(
+                """
+                INSERT INTO answers (app_id, item_id, resposta, origem, evidencia, atualizado_em)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(app_id, item_id) DO UPDATE SET
+                    resposta = excluded.resposta,
+                    origem = excluded.origem,
+                    evidencia = excluded.evidencia,
+                    atualizado_em = excluded.atualizado_em;
+                """,
+                (app_id, ans.item_id, ans.resposta, ans.origem, ans.evidencia, now),
+            )
+
+        # 1. Cria ou atualiza achados de itens com resposta 'falha' na ordem de urgência do engine
+        for generated in evaluated_incoming:
+            item_id = str(generated["item_id"])
+            new_ans = submitted_by_item[item_id]
+            prev_ans = previous_answers.get(item_id)
+            existing_list = existing_findings_by_item.get(item_id, [])
+
+            if not existing_list:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO findings (
+                        app_id, item_id, titulo, descricao, severidade, prioridade,
+                        status, recomendacao, criado_em, atualizado_em
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        app_id,
+                        item_id,
+                        str(generated["titulo"]),
+                        str(generated["descricao"]),
+                        str(generated["severidade"]),
+                        int(generated["prioridade"]),
+                        "aberto",
+                        str(generated["recomendacao"]),
+                        now,
+                        now,
+                    ),
+                )
+                finding_id = int(cursor.lastrowid)
+                conn.execute(
+                    """
+                    INSERT INTO finding_status_history (
+                        finding_id, status_anterior, status_novo, alterado_em
+                    )
+                    VALUES (?, ?, ?, ?);
+                    """,
+                    (finding_id, None, "aberto", now),
+                )
+            else:
+                is_regression_or_new_evidence = (
+                    prev_ans is None
+                    or prev_ans.resposta != "falha"
+                    or prev_ans.evidencia != new_ans.evidencia
+                )
+                for existing in existing_list:
+                    new_status: FindingStatus = existing.status
+                    if existing.status == "corrigido" and is_regression_or_new_evidence:
+                        new_status = "aberto"
+
+                    conn.execute(
+                        """
+                        UPDATE findings
+                        SET titulo = ?, descricao = ?, severidade = ?, prioridade = ?,
+                            status = ?, recomendacao = ?, atualizado_em = ?
+                        WHERE app_id = ? AND id = ?;
+                        """,
+                        (
+                            str(generated["titulo"]),
+                            str(generated["descricao"]),
+                            str(generated["severidade"]),
+                            int(generated["prioridade"]),
+                            new_status,
+                            str(generated["recomendacao"]),
+                            now,
+                            app_id,
+                            existing.id,
+                        ),
+                    )
+                    if new_status != existing.status:
+                        conn.execute(
+                            """
+                            INSERT INTO finding_status_history (
+                                finding_id, status_anterior, status_novo, alterado_em
+                            )
+                            VALUES (?, ?, ?, ?);
+                            """,
+                            (existing.id, existing.status, new_status, now),
+                        )
+
+        # 2. Atualiza ou remove achados cujos itens deixaram de estar em 'falha'
+        for item_id, new_ans in submitted_by_item.items():
+            if item_id in evaluated_by_item:
+                continue
+
+            existing_list = existing_findings_by_item.get(item_id, [])
+            if not existing_list:
+                continue
+
+            prev_ans = previous_answers.get(item_id)
+
+            if new_ans.resposta == "ok":
+                for existing in existing_list:
+                    if existing.status != "corrigido":
+                        conn.execute(
+                            """
+                            UPDATE findings
+                            SET status = ?, atualizado_em = ?
+                            WHERE app_id = ? AND id = ?;
+                            """,
+                            ("corrigido", now, app_id, existing.id),
+                        )
+                        conn.execute(
+                            """
+                            INSERT INTO finding_status_history (
+                                finding_id, status_anterior, status_novo, alterado_em
+                            )
+                            VALUES (?, ?, ?, ?);
+                            """,
+                            (existing.id, existing.status, "corrigido", now),
+                        )
+            elif new_ans.resposta == "nao_se_aplica" or (
+                new_ans.resposta == "nao_verificado"
+                and prev_ans is not None
+                and prev_ans.resposta == "falha"
+            ):
+                for existing in existing_list:
+                    conn.execute(
+                        "DELETE FROM findings WHERE app_id = ? AND id = ?;",
+                        (app_id, existing.id),
+                    )
+
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
     return list_answers(conn, app_id)
 
 

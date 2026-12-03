@@ -7,6 +7,7 @@ BASE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = BASE_DIR.parent
 DEFAULT_DB_PATH = BASE_DIR / "apphardener.db"
 CONTRACTS_DIR = PROJECT_ROOT / "contracts"
+FRONTEND_DIR = PROJECT_ROOT / "frontend"
 
 
 def get_db_path() -> Path:
