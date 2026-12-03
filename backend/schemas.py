@@ -17,6 +17,17 @@ STATUS_ALIASES: dict[str, FindingStatus] = {
     "corrigido": "corrigido",
 }
 
+ANSWER_ALIASES: dict[str, AnswerValue] = {
+    "ok": "ok",
+    "falha": "falha",
+    "nao_se_aplica": "nao_se_aplica",
+    "não se aplica": "nao_se_aplica",
+    "nao se aplica": "nao_se_aplica",
+    "nao_verificado": "nao_verificado",
+    "não verificado": "nao_verificado",
+    "nao verificado": "nao_verificado",
+}
+
 SEVERITY_DEFAULT_PRIORITY: dict[str, int] = {
     "critica": 1,
     "alta": 2,
@@ -53,6 +64,19 @@ def _normalize_status(value: Any) -> Any:
     if isinstance(value, str):
         cleaned = value.strip().lower()
         return STATUS_ALIASES.get(cleaned, cleaned)
+    return value
+
+
+def _normalize_answer(value: Any) -> Any:
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        return ANSWER_ALIASES.get(cleaned, cleaned)
+    return value
+
+
+def _normalize_origin(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.strip().lower()
     return value
 
 
@@ -189,6 +213,17 @@ class FindingHistoryOut(BaseModel):
     alterado_em: str
 
 
+class ChecklistItemOut(BaseModel):
+    """Representação de item do checklist conforme contracts/checklist.json."""
+
+    id: str
+    categoria: str
+    pergunta: str
+    referencia: str
+    severidade_base: SeverityLevel
+    recomendacao: str
+
+
 class AnswerIn(BaseModel):
     """Payload de resposta de item do checklist conforme contracts/answers.json."""
 
@@ -204,6 +239,16 @@ class AnswerIn(BaseModel):
     @classmethod
     def strip_strings(cls, value: Any) -> Any:
         return _strip_text(value)
+
+    @field_validator("resposta", mode="before")
+    @classmethod
+    def normalize_answer(cls, value: Any) -> Any:
+        return _normalize_answer(value)
+
+    @field_validator("origem", mode="before")
+    @classmethod
+    def normalize_origin(cls, value: Any) -> Any:
+        return _normalize_origin(value)
 
 
 class AnswerOut(BaseModel):

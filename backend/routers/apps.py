@@ -90,8 +90,15 @@ def save_app_answers(
     answers: list[AnswerIn],
     conn: sqlite3.Connection = Depends(get_db),
 ) -> list[AnswerOut]:
+    """Salva respostas do checklist e sincroniza achados automaticamente via engine.evaluate()."""
     _require_app(conn, app_id)
-    return repositories.upsert_answers(conn, app_id, answers)
+    try:
+        return repositories.upsert_answers_and_sync_findings(conn, app_id, answers)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
 
 
 @router.get("/{app_id}/summary", response_model=AppSummaryOut)
