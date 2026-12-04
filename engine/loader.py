@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Any
 
 import yaml
@@ -13,6 +14,16 @@ DEFAULT_CHECKLIST_PATH = Path(__file__).resolve().parent / "checklist.yaml"
 VALID_SEVERITIES: tuple[str, ...] = ("critica", "alta", "media", "baixa")
 VALID_IMPACTS: tuple[str, ...] = ("alto", "medio", "baixo")
 VALID_EFFORTS: tuple[str, ...] = ("baixo", "medio", "alto")
+
+MIN_ITEM_ID_LENGTH = 2
+MAX_ITEM_ID_LENGTH = 50
+MIN_TITLE_LENGTH = 3
+MAX_TITLE_LENGTH = 200
+MAX_DESCRIPTION_LENGTH = 2000
+MIN_RECOMMENDATION_LENGTH = 3
+MAX_RECOMMENDATION_LENGTH = 2000
+
+_ITEM_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 CONTRACT_CHECKLIST_FIELDS: tuple[str, ...] = (
     "id",
@@ -75,6 +86,38 @@ def _validate_enum(
     return normalized
 
 
+def _validate_length(
+    value: str,
+    *,
+    min_len: int,
+    max_len: int,
+    field_name: str,
+    item_id: str,
+) -> str:
+    if len(value) < min_len or len(value) > max_len:
+        raise ValueError(
+            f"Item '{item_id}' possui '{field_name}' fora do limite do contrato "
+            f"({min_len}..{max_len} caracteres; obtido: {len(value)})."
+        )
+    return value
+
+
+def _validate_item_id(item_id: str) -> str:
+    _validate_length(
+        item_id,
+        min_len=MIN_ITEM_ID_LENGTH,
+        max_len=MAX_ITEM_ID_LENGTH,
+        field_name="id",
+        item_id=item_id,
+    )
+    if not _ITEM_ID_PATTERN.match(item_id):
+        raise ValueError(
+            f"Item '{item_id}' possui 'id' fora do padrão permitido "
+            "(use apenas letras, números, '-' ou '_')."
+        )
+    return item_id
+
+
 def load_checklist_definitions(
     checklist_path: str | Path | None = None,
 ) -> list[ChecklistDefinition]:
@@ -103,7 +146,7 @@ def load_checklist_definitions(
         if not isinstance(entry, dict):
             raise ValueError(f"Item #{idx + 1} do checklist deve ser um mapeamento YAML.")
 
-        item_id = _require_non_empty_str(entry, "id", idx)
+        item_id = _validate_item_id(_require_non_empty_str(entry, "id", idx))
         if item_id in seen_ids:
             raise ValueError(f"ID duplicado encontrado no checklist: '{item_id}'.")
         seen_ids.add(item_id)
@@ -117,17 +160,36 @@ def load_checklist_definitions(
             "severidade_base",
             item_id,
         )
-        recomendacao = _require_non_empty_str(entry, "recomendacao", idx)
-
-        titulo_achado = (
-            entry["titulo_achado"].strip()
-            if isinstance(entry.get("titulo_achado"), str) and entry["titulo_achado"].strip()
-            else f"Falha no controle {item_id} ({categoria})"
+        recomendacao = _validate_length(
+            _require_non_empty_str(entry, "recomendacao", idx),
+            min_len=MIN_RECOMMENDATION_LENGTH,
+            max_len=MAX_RECOMMENDATION_LENGTH,
+            field_name="recomendacao",
+            item_id=item_id,
         )
-        descricao_achado = (
-            entry["descricao_achado"].strip()
-            if isinstance(entry.get("descricao_achado"), str) and entry["descricao_achado"].strip()
-            else pergunta
+
+        titulo_achado = _validate_length(
+            (
+                entry["titulo_achado"].strip()
+                if isinstance(entry.get("titulo_achado"), str) and entry["titulo_achado"].strip()
+                else f"Falha no controle {item_id} ({categoria})"
+            ),
+            min_len=MIN_TITLE_LENGTH,
+            max_len=MAX_TITLE_LENGTH,
+            field_name="titulo_achado",
+            item_id=item_id,
+        )
+        descricao_achado = _validate_length(
+            (
+                entry["descricao_achado"].strip()
+                if isinstance(entry.get("descricao_achado"), str)
+                and entry["descricao_achado"].strip()
+                else pergunta
+            ),
+            min_len=1,
+            max_len=MAX_DESCRIPTION_LENGTH,
+            field_name="descricao_achado",
+            item_id=item_id,
         )
 
         raw_impacto = entry.get("impacto", "medio")

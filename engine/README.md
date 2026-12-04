@@ -9,12 +9,13 @@ Checklist de segurança em YAML (mapeado para OWASP Top 10 e CWE) e motor puro e
 ```text
 engine/
 ├── __init__.py          # Interface pública do módulo (load_checklist, evaluate)
-├── checklist.yaml       # Base de 25 itens de segurança cobrindo 9 categorias (Fase 1)
-├── loader.py            # Carregamento seguro (yaml.safe_load) e validação do YAML
+├── checklist.yaml       # Base de 25 itens de segurança cobrindo 9 categorias (Fases 1 e 2)
+├── loader.py            # Carregamento seguro (yaml.safe_load) e validação de contrato do YAML
 ├── scoring.py           # Cálculo de prioridade (severidade, impacto, esforço) e geração de achados
 └── tests/
     ├── __init__.py
-    └── test_engine.py   # Testes unitários, de borda e de conformidade com contracts/
+    ├── test_engine.py          # Testes unitários, de borda e de conformidade com contracts/
+    └── test_integration_e2e.py # Testes de ponta a ponta (engine + backend + scanner + demo-app + frontend)
 ```
 
 ---

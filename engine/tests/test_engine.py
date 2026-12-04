@@ -149,6 +149,40 @@ items:
         with pytest.raises(ValueError, match="severidade_base"):
             load_checklist(checklist_path=bad_yaml)
 
+    def test_invalid_item_id_pattern_or_length_raises_value_error(self, tmp_path: Path) -> None:
+        bad_id_yaml = tmp_path / "bad_id.yaml"
+        bad_id_yaml.write_text(
+            """
+items:
+  - id: "AUTH 01"
+    categoria: Autenticação
+    pergunta: Pergunta teste?
+    referencia: OWASP A07:2021 / CWE-916
+    severidade_base: alta
+    recomendacao: Recomendação teste válida.
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="id"):
+            load_checklist(checklist_path=bad_id_yaml)
+
+        long_title_yaml = tmp_path / "long_title.yaml"
+        long_title_yaml.write_text(
+            f"""
+items:
+  - id: TEST-02
+    categoria: Autenticação
+    pergunta: Pergunta teste?
+    referencia: OWASP A07:2021 / CWE-916
+    severidade_base: alta
+    titulo_achado: "{'A' * 201}"
+    recomendacao: Recomendação teste válida.
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="titulo_achado"):
+            load_checklist(checklist_path=long_title_yaml)
+
 
 class TestPriorityScoring:
     """Validações do modelo de severidade, impacto e esforço de correção."""
@@ -317,6 +351,40 @@ class TestEvaluate:
         assert len(findings[0]["descricao"]) <= MAX_DESCRIPTION_LENGTH
         assert findings[0]["descricao"].endswith("...")
 
+    def test_evidence_sanitizes_control_chars_and_duplicate_prefix(self) -> None:
+        answers = [
+            {
+                "app_id": 1,
+                "item_id": "HDR-01",
+                "resposta": "falha",
+                "origem": "manual",
+                "evidencia": "  Evidência:   Header\r\n\tCSP\x00ausente  ",
+            }
+        ]
+        findings = evaluate(answers)
+        assert len(findings) == 1
+        desc = findings[0]["descricao"]
+        assert desc.count("Evidência:") == 1
+        assert desc.endswith("Evidência: Header CSP ausente")
+        assert "\n" not in desc and "\r" not in desc and "\x00" not in desc
+
+    def test_answer_aliases_with_accents_underscores_and_spaces(self) -> None:
+        answers = [
+            {"app_id": 1, "item_id": "AUTH-01", "resposta": "não_se_aplica"},
+            {"app_id": 1, "item_id": "AUTH-02", "resposta": "não   verificado"},
+            {"app_id": 1, "item_id": "HDR-01", "resposta": "não_verificado"},
+        ]
+        assert evaluate(answers) == []
+
+    def test_multiple_apps_sorted_deterministically_by_app_id(self) -> None:
+        answers = [
+            {"app_id": None, "item_id": "SEC-01", "resposta": "falha", "evidencia": "Sem app"},
+            {"app_id": 5, "item_id": "SEC-01", "resposta": "falha", "evidencia": "App 5"},
+            {"app_id": 2, "item_id": "SEC-01", "resposta": "falha", "evidencia": "App 2"},
+        ]
+        findings = evaluate(answers)
+        assert [f["app_id"] for f in findings] == [2, 5, None]
+
     def test_invalid_inputs_raise_value_error(self) -> None:
         with pytest.raises(ValueError, match="lista"):
             evaluate("nao_e_lista")  # type: ignore[arg-type]
@@ -332,3 +400,9 @@ class TestEvaluate:
 
         with pytest.raises(ValueError, match="app_id"):
             evaluate([{"app_id": True, "item_id": "AUTH-01", "resposta": "falha"}])
+
+        with pytest.raises(ValueError, match="app_id"):
+            evaluate([{"app_id": 0, "item_id": "AUTH-01", "resposta": "falha"}])
+
+        with pytest.raises(ValueError, match="app_id"):
+            evaluate([{"app_id": -3, "item_id": "AUTH-01", "resposta": "falha"}])

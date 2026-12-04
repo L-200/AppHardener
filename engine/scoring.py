@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Any
 
-from engine.loader import ChecklistDefinition, load_checklist_definitions
+from engine.loader import (
+    ChecklistDefinition,
+    MAX_DESCRIPTION_LENGTH,
+    load_checklist_definitions,
+)
 
 SEVERITY_WEIGHTS: dict[str, int] = {
     "critica": 4,
@@ -38,16 +43,19 @@ ANSWER_ALIASES: dict[str, str] = {
     "ok": "ok",
     "falha": "falha",
     "nao_se_aplica": "nao_se_aplica",
+    "não_se_aplica": "nao_se_aplica",
     "não se aplica": "nao_se_aplica",
     "nao se aplica": "nao_se_aplica",
     "nao_verificado": "nao_verificado",
+    "não_verificado": "nao_verificado",
     "não verificado": "nao_verificado",
     "nao verificado": "nao_verificado",
 }
 
 VALID_ORIGINS: frozenset[str] = frozenset({"manual", "scanner"})
 
-MAX_DESCRIPTION_LENGTH = 2000
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_EVIDENCE_PREFIX_RE = re.compile(r"^evid[eê]ncia\s*:\s*", re.IGNORECASE)
 
 
 def calculate_priority_score(
@@ -102,7 +110,7 @@ def calculate_priority(
 def _normalize_answer_value(raw_value: Any, item_id: str) -> str:
     if not isinstance(raw_value, str):
         raise ValueError(f"Resposta do item '{item_id}' deve ser uma string.")
-    cleaned = raw_value.strip().lower()
+    cleaned = " ".join(raw_value.strip().lower().split())
     normalized = ANSWER_ALIASES.get(cleaned)
     if normalized is None:
         raise ValueError(
@@ -129,14 +137,20 @@ def _normalize_origin(raw_origin: Any, item_id: str) -> str:
 def _normalize_app_id(raw_app_id: Any, item_id: str) -> int | None:
     if raw_app_id is None:
         return None
-    if isinstance(raw_app_id, bool) or not isinstance(raw_app_id, int):
-        raise ValueError(f"Campo 'app_id' do item '{item_id}' deve ser um inteiro.")
+    if isinstance(raw_app_id, bool) or not isinstance(raw_app_id, int) or raw_app_id < 1:
+        raise ValueError(f"Campo 'app_id' do item '{item_id}' deve ser um inteiro positivo.")
     return raw_app_id
+
+
+def _clean_evidence(evidencia: str) -> str:
+    sanitized = _CONTROL_CHARS_RE.sub(" ", evidencia)
+    collapsed = " ".join(sanitized.split())
+    return _EVIDENCE_PREFIX_RE.sub("", collapsed).strip()
 
 
 def _build_description(definition: ChecklistDefinition, evidencia: str) -> str:
     base = definition.descricao_achado.strip()
-    evidence_clean = evidencia.strip()
+    evidence_clean = _clean_evidence(evidencia)
     if not evidence_clean:
         full_description = base
     else:
@@ -203,7 +217,7 @@ def evaluate(
             "evidencia": evidencia,
         }
 
-    scored_findings: list[tuple[tuple[int, int, int, str], dict[str, Any]]] = []
+    scored_findings: list[tuple[tuple[int, int, int, str, bool, int], dict[str, Any]]] = []
 
     for entry in latest_answers.values():
         if entry["resposta"] != "falha":
@@ -238,6 +252,8 @@ def evaluate(
             SEVERITY_SORT_RANK[severidade],
             -score,
             definition.id,
+            entry["app_id"] is None,
+            entry["app_id"] or 0,
         )
         scored_findings.append((sort_key, finding))
 
