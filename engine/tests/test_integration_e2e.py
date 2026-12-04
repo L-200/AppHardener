@@ -337,7 +337,48 @@ class TestFullEndToEndApiFlow:
             "corrigido": 8,
         }
 
-        # 7. Validar conformidade exata com fixtures de contracts/
+        # 7. Validar novos itens da Fase 3 cobrindo todas as 4 prioridades (P1..P4) na API real
+        phase3_answers = [
+            {
+                "app_id": app_id,
+                "item_id": "VAL-04",
+                "resposta": "falha",
+                "origem": "manual",
+                "evidencia": "Chamada subprocess com shell=True em rota de exportação.",
+            },
+            {
+                "app_id": app_id,
+                "item_id": "VAL-06",
+                "resposta": "falha",
+                "origem": "manual",
+                "evidencia": "Webhook sem allowlist de destino (risco SSRF).",
+            },
+            {
+                "app_id": app_id,
+                "item_id": "ERR-03",
+                "resposta": "falha",
+                "origem": "manual",
+                "evidencia": "Falhas 401/403 não registradas em log estruturado.",
+            },
+            {
+                "app_id": app_id,
+                "item_id": "HDR-06",
+                "resposta": "falha",
+                "origem": "manual",
+                "evidencia": "Header Permissions-Policy ausente.",
+            },
+        ]
+        p3_resp = api_client.put(f"/api/apps/{app_id}/answers", json=phase3_answers)
+        assert p3_resp.status_code == 200
+
+        all_findings = api_client.get(f"/api/apps/{app_id}/findings").json()
+        by_item_id = {f["item_id"]: f for f in all_findings}
+        assert by_item_id["VAL-04"]["prioridade"] == 1
+        assert by_item_id["VAL-06"]["prioridade"] == 2
+        assert by_item_id["ERR-03"]["prioridade"] == 3
+        assert by_item_id["HDR-06"]["prioridade"] == 4
+
+        # 8. Validar conformidade exata com fixtures de contracts/
         contract_answers = json.loads(
             (CONTRACTS_DIR / "answers.json").read_text(encoding="utf-8")
         )

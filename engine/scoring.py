@@ -1,7 +1,8 @@
-"""Motor de avaliação de respostas, cálculo de severidade e prioridade (Módulo P2)."""
+"""Motor de avaliação de respostas, cálculo de severidade e regra de prioridade final (Módulo P2)."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 import re
 from typing import Any
@@ -9,6 +10,8 @@ from typing import Any
 from engine.loader import (
     ChecklistDefinition,
     MAX_DESCRIPTION_LENGTH,
+    VALID_EFFORTS,
+    VALID_SEVERITIES,
     load_checklist_definitions,
 )
 
@@ -39,6 +42,25 @@ EFFORT_ADJUSTMENTS: dict[str, int] = {
     "alto": -1,
 }
 
+EFFORT_SORT_RANK: dict[str, int] = {
+    "baixo": 0,
+    "medio": 1,
+    "alto": 2,
+}
+
+# Achados confirmados passivamente pelo scanner têm precedência no desempate
+ORIGIN_SORT_RANK: dict[str, int] = {
+    "scanner": 0,
+    "manual": 1,
+}
+
+PRIORITY_LABELS: dict[int, str] = {
+    1: "Imediata",
+    2: "Alta",
+    3: "Média",
+    4: "Baixa",
+}
+
 ANSWER_ALIASES: dict[str, str] = {
     "ok": "ok",
     "falha": "falha",
@@ -56,6 +78,55 @@ VALID_ORIGINS: frozenset[str] = frozenset({"manual", "scanner"})
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _EVIDENCE_PREFIX_RE = re.compile(r"^evid[eê]ncia\s*:\s*", re.IGNORECASE)
+_OWASP_CODE_RE = re.compile(r"OWASP\s+(A\d{2}:2021)")
+
+
+@dataclass(frozen=True)
+class PriorityAssessment:
+    """Resultado detalhado e auditável da regra de prioridade final."""
+
+    severidade: str
+    impacto: str
+    esforco: str
+    score: int
+    prioridade: int
+    rotulo: str
+    quick_win: bool
+    guardrail_aplicado: str | None
+    justificativa: str
+
+
+def get_priority_label(prioridade: int) -> str:
+    """Retorna o rótulo textual correspondente à prioridade inteira (1 a 4)."""
+    if isinstance(prioridade, bool) or prioridade not in PRIORITY_LABELS:
+        raise ValueError(f"Prioridade inválida: '{prioridade}'. Valores aceitos: 1, 2, 3, 4.")
+    return PRIORITY_LABELS[prioridade]
+
+
+def _normalize_scoring_inputs(
+    severidade: str,
+    impacto: str = "medio",
+    esforco: str = "medio",
+) -> tuple[str, str, str]:
+    if not isinstance(severidade, str):
+        raise ValueError(f"Severidade inválida: '{severidade}'.")
+    if not isinstance(impacto, str):
+        raise ValueError(f"Impacto inválido: '{impacto}'.")
+    if not isinstance(esforco, str):
+        raise ValueError(f"Esforço inválido: '{esforco}'.")
+
+    sev = severidade.strip().lower()
+    imp = impacto.strip().lower()
+    esf = esforco.strip().lower()
+
+    if sev not in SEVERITY_WEIGHTS:
+        raise ValueError(f"Severidade inválida: '{severidade}'.")
+    if imp not in IMPACT_WEIGHTS:
+        raise ValueError(f"Impacto inválido: '{impacto}'.")
+    if esf not in EFFORT_ADJUSTMENTS:
+        raise ValueError(f"Esforço inválido: '{esforco}'.")
+
+    return sev, imp, esf
 
 
 def calculate_priority_score(
@@ -70,18 +141,95 @@ def calculate_priority_score(
 
     Faixa teórica: 2 (baixa/baixo/alto esforço) até 12 (critica/alto/baixo esforço).
     """
-    sev = severidade.strip().lower()
-    imp = impacto.strip().lower()
-    esf = esforco.strip().lower()
-
-    if sev not in SEVERITY_WEIGHTS:
-        raise ValueError(f"Severidade inválida: '{severidade}'.")
-    if imp not in IMPACT_WEIGHTS:
-        raise ValueError(f"Impacto inválido: '{impacto}'.")
-    if esf not in EFFORT_ADJUSTMENTS:
-        raise ValueError(f"Esforço inválido: '{esforco}'.")
-
+    sev, imp, esf = _normalize_scoring_inputs(
+        severidade=severidade,
+        impacto=impacto,
+        esforco=esforco,
+    )
     return (SEVERITY_WEIGHTS[sev] * 2) + IMPACT_WEIGHTS[imp] + EFFORT_ADJUSTMENTS[esf]
+
+
+def assess_priority(
+    severidade: str,
+    impacto: str = "medio",
+    esforco: str = "medio",
+) -> PriorityAssessment:
+    """Aplica a regra de prioridade final com faixas compostas e salvaguardas (guardrails).
+
+    Faixas base por pontuação composta:
+    - Prioridade 1 (Imediata): score >= 10
+    - Prioridade 2 (Alta):     7 <= score <= 9
+    - Prioridade 3 (Média):    4 <= score <= 6
+    - Prioridade 4 (Baixa):    score <= 3
+
+    Salvaguardas finais (guardrails):
+    - Achados de severidade ``critica`` com impacto ``alto`` ou ``medio`` são mantidos em
+      Prioridade 1 (Imediata), impedindo rebaixamento indevido por esforço alto.
+    - Achados de severidade ``critica`` nunca ficam abaixo de Prioridade 2 (Alta).
+    - Achados de severidade ``baixa`` nunca são promovidos acima de Prioridade 3 (Média).
+    """
+    sev, imp, esf = _normalize_scoring_inputs(
+        severidade=severidade,
+        impacto=impacto,
+        esforco=esforco,
+    )
+    score = (SEVERITY_WEIGHTS[sev] * 2) + IMPACT_WEIGHTS[imp] + EFFORT_ADJUSTMENTS[esf]
+
+    if score >= 10:
+        prioridade = 1
+    elif score >= 7:
+        prioridade = 2
+    elif score >= 4:
+        prioridade = 3
+    else:
+        prioridade = 4
+
+    guardrail: str | None = None
+    if sev == "critica" and imp != "baixo" and prioridade > 1:
+        prioridade = 1
+        guardrail = "severidade_critica_prioridade_imediata"
+    elif sev == "critica" and prioridade > 2:
+        prioridade = 2
+        guardrail = "severidade_critica_piso_alta"
+    elif sev == "baixa" and prioridade < 3:
+        prioridade = 3
+        guardrail = "severidade_baixa_teto_media"
+
+    quick_win = esf == "baixo"
+    rotulo = PRIORITY_LABELS[prioridade]
+    sev_weight = SEVERITY_WEIGHTS[sev]
+    imp_weight = IMPACT_WEIGHTS[imp]
+    esf_adj = EFFORT_ADJUSTMENTS[esf]
+    esf_detail = f"{esf_adj:+d}, quick win" if quick_win else f"{esf_adj:+d}"
+
+    justificativa = (
+        f"Severidade {sev} ({sev_weight}x2={sev_weight * 2}) + impacto {imp} ({imp_weight}) "
+        f"+ esforço {esf} ({esf_detail}) = score {score} -> Prioridade {prioridade} ({rotulo})."
+    )
+    if guardrail == "severidade_critica_prioridade_imediata":
+        justificativa += (
+            " Salvaguarda aplicada: falha crítica com impacto médio/alto permanece em Prioridade 1."
+        )
+    elif guardrail == "severidade_critica_piso_alta":
+        justificativa += (
+            " Salvaguarda aplicada: falha crítica nunca fica abaixo de Prioridade 2."
+        )
+    elif guardrail == "severidade_baixa_teto_media":
+        justificativa += (
+            " Salvaguarda aplicada: falha de severidade baixa tem teto em Prioridade 3."
+        )
+
+    return PriorityAssessment(
+        severidade=sev,
+        impacto=imp,
+        esforco=esf,
+        score=score,
+        prioridade=prioridade,
+        rotulo=rotulo,
+        quick_win=quick_win,
+        guardrail_aplicado=guardrail,
+        justificativa=justificativa,
+    )
 
 
 def calculate_priority(
@@ -89,22 +237,48 @@ def calculate_priority(
     impacto: str = "medio",
     esforco: str = "medio",
 ) -> int:
-    """Mapeia severidade, impacto e esforço para prioridade inteira de 1 (urgente) a 4 (baixa).
+    """Mapeia severidade, impacto e esforço para prioridade inteira de 1 (urgente) a 4 (baixa)."""
+    return assess_priority(severidade=severidade, impacto=impacto, esforco=esforco).prioridade
 
-    Critérios:
-    - Prioridade 1 (Imediata): score >= 10 (críticas ou altas de alto impacto e baixo esforço)
-    - Prioridade 2 (Alta):     7 <= score <= 9
-    - Prioridade 3 (Média):    4 <= score <= 6
-    - Prioridade 4 (Baixa):    score <= 3
-    """
-    score = calculate_priority_score(severidade=severidade, impacto=impacto, esforco=esforco)
-    if score >= 10:
-        return 1
-    if score >= 7:
-        return 2
-    if score >= 4:
-        return 3
-    return 4
+
+def get_checklist_stats(checklist_path: str | Path | None = None) -> dict[str, Any]:
+    """Retorna estatísticas consolidadas do checklist (categorias, severidades, prioridades e OWASP)."""
+    definitions = load_checklist_definitions(checklist_path=checklist_path)
+
+    por_categoria: dict[str, int] = {}
+    por_severidade: dict[str, int] = {sev: 0 for sev in VALID_SEVERITIES}
+    por_prioridade: dict[int, int] = {prio: 0 for prio in PRIORITY_LABELS}
+    por_esforco: dict[str, int] = {esf: 0 for esf in VALID_EFFORTS}
+    owasp_codes: set[str] = set()
+    quick_wins = 0
+
+    for definition in definitions:
+        por_categoria[definition.categoria] = por_categoria.get(definition.categoria, 0) + 1
+        por_severidade[definition.severidade_base] += 1
+        por_esforco[definition.esforco] += 1
+
+        assessment = assess_priority(
+            severidade=definition.severidade_base,
+            impacto=definition.impacto,
+            esforco=definition.esforco,
+        )
+        por_prioridade[assessment.prioridade] += 1
+        if assessment.quick_win:
+            quick_wins += 1
+
+        match = _OWASP_CODE_RE.search(definition.referencia)
+        if match:
+            owasp_codes.add(match.group(1))
+
+    return {
+        "total_itens": len(definitions),
+        "por_categoria": por_categoria,
+        "por_severidade": por_severidade,
+        "por_prioridade": por_prioridade,
+        "por_esforco": por_esforco,
+        "quick_wins": quick_wins,
+        "owasp_top10_cobertos": sorted(owasp_codes),
+    }
 
 
 def _normalize_answer_value(raw_value: Any, item_id: str) -> str:
@@ -173,8 +347,10 @@ def evaluate(
     - Apenas respostas com valor ``"falha"`` geram achados (com ``status: "aberto"``).
     - Respostas ``"ok"``, ``"nao_se_aplica"`` e ``"nao_verificado"`` não geram achados.
     - Caso existam múltiplas respostas para o mesmo ``(app_id, item_id)``, prevalece a última.
-    - Os achados são ordenados da maior para a menor urgência (menor ``prioridade``, maior
-      ``severidade``, maior pontuação composta e ``item_id``) e recebem ``id`` sequencial (1..N).
+    - Os achados são ordenados da maior para a menor urgência seguindo a regra final:
+      ``prioridade`` crescente, ``severidade`` decrescente, pontuação composta decrescente,
+      origem confirmada por ``scanner`` antes de ``manual``, menor esforço (quick wins),
+      ``item_id`` alfabético e ``app_id`` crescente, recebendo ``id`` sequencial (1..N).
     """
     if not isinstance(answers, list):
         raise ValueError("O parâmetro 'answers' deve ser uma lista de dicionários.")
@@ -217,7 +393,7 @@ def evaluate(
             "evidencia": evidencia,
         }
 
-    scored_findings: list[tuple[tuple[int, int, int, str, bool, int], dict[str, Any]]] = []
+    scored_findings: list[tuple[tuple[int, int, int, int, int, str, bool, int], dict[str, Any]]] = []
 
     for entry in latest_answers.values():
         if entry["resposta"] != "falha":
@@ -225,12 +401,7 @@ def evaluate(
 
         definition = definitions_by_id[entry["item_id"]]
         severidade = definition.severidade_base
-        score = calculate_priority_score(
-            severidade=severidade,
-            impacto=definition.impacto,
-            esforco=definition.esforco,
-        )
-        prioridade = calculate_priority(
+        assessment = assess_priority(
             severidade=severidade,
             impacto=definition.impacto,
             esforco=definition.esforco,
@@ -243,14 +414,16 @@ def evaluate(
             "titulo": definition.titulo_achado,
             "descricao": _build_description(definition, entry["evidencia"]),
             "severidade": severidade,
-            "prioridade": prioridade,
+            "prioridade": assessment.prioridade,
             "status": "aberto",
             "recomendacao": definition.recomendacao,
         }
         sort_key = (
-            prioridade,
+            assessment.prioridade,
             SEVERITY_SORT_RANK[severidade],
-            -score,
+            -assessment.score,
+            ORIGIN_SORT_RANK[entry["origem"]],
+            EFFORT_SORT_RANK[definition.esforco],
             definition.id,
             entry["app_id"] is None,
             entry["app_id"] or 0,

@@ -1,11 +1,12 @@
-# Checklist de Segurança e Hardening — AppHardener (Módulo P2 / engine)
-# Fase 1: 25 itens cobrindo as 9 categorias definidas no plano de desenvolvimento,
-# mapeados para OWASP Top 10 (2021) e CWE, com metadados de impacto e esforço
-# para cálculo de prioridade de correção.
+# Checklist Completo de Segurança e Hardening — AppHardener (Módulo P2 / engine)
+# Fase 3: 39 itens distribuídos nas 9 categorias do plano de desenvolvimento,
+# cobrindo todas as 10 categorias do OWASP Top 10 (2021) (A01 a A10) e CWEs
+# correspondentes, com recomendações detalhadas passo a passo e metadados de
+# impacto e esforço para a regra de prioridade final.
 
 items:
   # ---------------------------------------------------------------------------
-  # 1. Autenticação
+  # 1. Autenticação (5 itens)
   # ---------------------------------------------------------------------------
   - id: AUTH-01
     categoria: "Autenticação"
@@ -17,9 +18,10 @@ items:
     titulo_achado: "Armazenamento inseguro de senhas de usuários"
     descricao_achado: "As senhas não utilizam algoritmo de derivação de chave resistente a força bruta (Argon2id, bcrypt ou PBKDF2) com salt exclusivo por usuário."
     recomendacao: >-
-      1. Substituir armazenamento em texto puro ou hashes rápidos (MD5/SHA-1/SHA-256 simples) por Argon2id ou bcrypt com salt aleatório por senha.
-      2. Configurar parâmetros de custo adequados ao servidor (ex.: bcrypt cost >= 12 ou Argon2id conforme recomendação OWASP).
-      3. Re-hashear automaticamente as senhas legadas no próximo login bem-sucedido e forçar redefinição caso haja suspeita de vazamento.
+      1. Substituir armazenamento em texto puro ou hashes rápidos (MD5, SHA-1 ou SHA-256 simples) por Argon2id (ex.: argon2-cffi) ou bcrypt com salt aleatório único gerado automaticamente por senha.
+      2. Configurar parâmetros de custo recomendados pela OWASP (ex.: Argon2id com memória mínima de 19 MiB e 2 iterações, ou bcrypt com work factor >= 12) e comparar hashes em tempo constante.
+      3. Migrar hashes legados de forma transparente no próximo login bem-sucedido (re-hash) e exigir redefinição imediata caso exista suspeita de vazamento da base.
+      4. Validar por teste automatizado que nenhuma senha em texto claro é persistida no banco ou exibida em logs de autenticação.
 
   - id: AUTH-02
     categoria: "Autenticação"
@@ -31,9 +33,10 @@ items:
     titulo_achado: "Ausência de proteção contra força bruta na autenticação"
     descricao_achado: "Os fluxos de login ou recuperação de senha não limitam tentativas consecutivas de falha, permitindo ataques automatizados de força bruta e credential stuffing."
     recomendacao: >-
-      1. Aplicar rate limiting por IP e por identificador de conta nos endpoints de login e redefinição de senha.
-      2. Implementar atraso exponencial (backoff) ou bloqueio temporário após um limite de falhas consecutivas (ex.: 5 tentativas).
-      3. Registrar logs de tentativas falhas para monitoramento sem expor senhas nos registros.
+      1. Aplicar rate limiting por endereço IP e por identificador de conta (ex.: máximo de 5 tentativas falhas por janela de 15 minutos) nos endpoints de login, MFA e recuperação de senha.
+      2. Implementar atraso progressivo (backoff exponencial) ou bloqueio temporário reversível após excesso de falhas, evitando bloqueio permanente que facilite negação de serviço contra contas legítimas.
+      3. Registrar eventos de excesso de tentativas falhas nos logs de segurança (com IP, timestamp e identificador da conta, sem registrar a senha enviada) para detecção de ataques distribuídos.
+      4. Testar o endpoint enviando múltiplas credenciais inválidas em sequência e confirmar retorno HTTP 429 (Too Many Requests) com cabeçalho Retry-After.
 
   - id: AUTH-03
     categoria: "Autenticação"
@@ -43,14 +46,45 @@ items:
     impacto: alto
     esforco: baixo
     titulo_achado: "Cookies de sessão sem flags de proteção adequadas"
-    descricao_achado: "Cookies utilizados para sessão ou autenticação não definem corretamente HttpOnly, Secure e SameSite, ampliando riscos de roubo via XSS, interceptação e CSRF."
+    descricao_achado: "Cookies utilizados para sessão ou autenticação não definem corretamente HttpOnly, Secure e SameSite, ampliando riscos de roubo via XSS, interceptação em rede e CSRF."
     recomendacao: >-
-      1. Definir a flag HttpOnly em todos os cookies de sessão para impedir leitura via JavaScript.
-      2. Habilitar a flag Secure para garantir envio apenas em conexões HTTPS.
-      3. Configurar SameSite=Lax ou SameSite=Strict conforme o fluxo de navegação da aplicação e regenerar o ID de sessão após o login.
+      1. Definir a flag HttpOnly em todos os cookies de sessão e autenticação para bloquear leitura e exfiltração via document.cookie em cenários de XSS.
+      2. Habilitar a flag Secure para garantir que o navegador envie o cookie exclusivamente sobre conexões HTTPS criptografadas.
+      3. Configurar SameSite=Strict (ou SameSite=Lax quando houver redirecionamentos legítimos de entrada) e restringir Path e Domain ao mínimo necessário.
+      4. Confirmar a presença das três flags inspecionando o cabeçalho Set-Cookie com curl -I ou executando o scanner passivo do AppHardener.
+
+  - id: AUTH-04
+    categoria: "Autenticação"
+    pergunta: "Sessões e tokens de autenticação possuem expiração definida, regeneração do identificador após login e invalidação efetiva no logout?"
+    referencia: "OWASP A07:2021 / CWE-384"
+    severidade_base: alta
+    impacto: alto
+    esforco: medio
+    titulo_achado: "Gestão insegura do ciclo de vida de sessões ou tokens"
+    descricao_achado: "Identificadores de sessão não são rotacionados na autenticação, permanecem válidos indefinidamente ou continuam aceitos no servidor após o logout, favorecendo session fixation e sequestro prolongado."
+    recomendacao: >-
+      1. Regenerar o ID de sessão imediatamente após login bem-sucedido ou mudança de privilégio, descartando qualquer identificador anterior recebido do cliente.
+      2. Definir tempo de inatividade (idle timeout, ex.: 15 a 30 minutos) e expiração absoluta da sessão ou access token JWT, rejeitando explicitamente algoritmos inseguros como alg=none.
+      3. Invalidar a sessão no servidor (ou revogar refresh tokens/jti em lista de revogação) ao executar logout, troca de senha ou desativação de conta, em vez de apenas apagar o cookie no navegador.
+      4. Verificar com testes automatizados que um token ou cookie capturado antes do logout retorna HTTP 401 ao ser reutilizado depois do encerramento da sessão.
+
+  - id: AUTH-05
+    categoria: "Autenticação"
+    pergunta: "A aplicação exige política de senhas fortes (bloqueando senhas comuns), protege o fluxo de recuperação com tokens de uso único e oferece MFA para contas privilegiadas?"
+    referencia: "OWASP A07:2021 / CWE-521"
+    severidade_base: media
+    impacto: alto
+    esforco: medio
+    titulo_achado: "Política de senhas fraca ou fluxo de recuperação e MFA insuficientes"
+    descricao_achado: "Usuários podem definir senhas curtas ou amplamente comprometidas, tokens de recuperação não expiram rapidamente ou contas administrativas carecem de autenticação multifator."
+    recomendacao: >-
+      1. Exigir comprimento mínimo adequado (ex.: >= 12 caracteres conforme NIST SP 800-63B / OWASP ASVS), permitir frases-senha longas e bloquear senhas presentes em listas de vazamentos conhecidos.
+      2. Gerar tokens de recuperação de senha com alta entropia (ex.: secrets.token_urlsafe(32)), armazenar apenas o hash no banco, expirar em até 15-30 minutos e invalidar após o primeiro uso.
+      3. Habilitar autenticação multifator (MFA via TOTP/FIDO2) obrigatoriamente para contas administrativas e opcionalmente para os demais usuários.
+      4. Testar o cadastro com senhas fracas conhecidas e verificar que links de recuperação expirados ou já utilizados são rejeitados.
 
   # ---------------------------------------------------------------------------
-  # 2. Autorização
+  # 2. Autorização (4 itens)
   # ---------------------------------------------------------------------------
   - id: AUTHZ-01
     categoria: "Autorização"
@@ -62,9 +96,10 @@ items:
     titulo_achado: "Ausência de controle de autorização no servidor em rotas protegidas"
     descricao_achado: "Endpoints ou operações administrativas confiam apenas em ocultação no frontend ou não aplicam verificação centralizada de permissão no backend."
     recomendacao: >-
-      1. Centralizar a verificação de autenticação e autorização em middlewares ou dependências de rota no backend.
-      2. Adotar política deny by default, liberando explicitamente apenas rotas públicas.
-      3. Criar testes automatizados garantindo retorno HTTP 401/403 para acessos não autenticados ou sem permissão.
+      1. Centralizar a verificação de autenticação e autorização em middlewares, decoradores ou dependências de rota no backend, nunca delegando o controle apenas à interface web.
+      2. Adotar política deny by default, exigindo sessão autenticada em todas as rotas da aplicação e declarando explicitamente uma lista mínima de endpoints públicos (ex.: login e health check).
+      3. Retornar HTTP 401 para requisições não autenticadas e HTTP 403 para usuários autenticados sem permissão, sem executar efeitos colaterais antes da checagem.
+      4. Criar testes automatizados para cada rota protegida garantindo bloqueio de acessos anônimos e de perfis não autorizados.
 
   - id: AUTHZ-02
     categoria: "Autorização"
@@ -76,9 +111,10 @@ items:
     titulo_achado: "Risco de acesso indevido direto a objetos (IDOR/BOLA)"
     descricao_achado: "A aplicação não valida a propriedade ou o vínculo de permissão do usuário autenticado ao consultar, alterar ou excluir registros por identificador."
     recomendacao: >-
-      1. Verificar na camada de serviço/repositório se o recurso solicitado pertence ao usuário da sessão ou a um perfil autorizado.
-      2. Nunca confiar em campos de identificação de usuário enviados no corpo ou query string; usar sempre a identidade derivada da sessão/token validado.
-      3. Adicionar testes de acesso cruzado entre dois usuários distintos para cada endpoint de recurso.
+      1. Incluir a restrição de propriedade diretamente na camada de serviço e nas consultas ao banco (ex.: WHERE id = ? AND owner_id = ?) para leitura, edição e exclusão de registros.
+      2. Nunca confiar em campos de identidade enviados pelo cliente (como user_id no corpo JSON ou query string); derivar o titular sempre da sessão ou token validado no servidor.
+      3. Considerar identificadores não previsíveis (UUIDv4) apenas como defesa complementar, mantendo a verificação de autorização obrigatória em todas as operações.
+      4. Escrever testes de acesso horizontal entre dois usuários distintos (Usuário A tentando acessar/alterar recurso do Usuário B) assegurando resposta HTTP 403 ou 404.
 
   - id: AUTHZ-03
     categoria: "Autorização"
@@ -90,12 +126,28 @@ items:
     titulo_achado: "Segregação insuficiente de privilégios entre perfis de acesso"
     descricao_achado: "Usuários ou contas de serviço operam com permissões além do necessário, aumentando o impacto de uma eventual elevação de privilégio ou comprometimento de conta."
     recomendacao: >-
-      1. Definir matriz explícita de papéis e permissões (RBAC) separando operações comuns das administrativas.
-      2. Impedir que campos sensíveis (como role ou is_admin) sejam alterados por mass assignment no cadastro ou edição de perfil.
-      3. Revisar periodicamente contas administrativas e utilizar conta dedicada de menor privilégio para acesso ao banco de dados.
+      1. Definir matriz explícita de papéis e permissões (RBAC) separando claramente operações comuns das administrativas e atribuindo o menor privilégio necessário por padrão.
+      2. Impedir mass assignment utilizando schemas explícitos (allowlist de campos editáveis) para bloquear alteração de atributos sensíveis como role, is_admin ou permissions em rotas de cadastro/perfil.
+      3. Configurar a aplicação para conectar ao banco de dados com conta dedicada sem privilégios administrativos (sem SUPERUSER/DROP/FILE desnecessários).
+      4. Testar o envio de campos privilegiados extras (ex.: is_admin=true) em requisições PATCH/POST de usuários comuns verificando que são rejeitados ou ignorados.
+
+  - id: AUTHZ-04
+    categoria: "Autorização"
+    pergunta: "Operações administrativas e métodos HTTP destrutivos (POST, PUT, PATCH, DELETE) validam permissão em nível de função (prevenção de BFLA)?"
+    referencia: "OWASP A01:2021 / CWE-285"
+    severidade_base: alta
+    impacto: alto
+    esforco: medio
+    titulo_achado: "Controle de autorização ausente em nível de função (BFLA)"
+    descricao_achado: "Usuários autenticados com perfil comum conseguem invocar endpoints administrativos ou executar métodos HTTP de modificação/exclusão não autorizados."
+    recomendacao: >-
+      1. Aplicar checagem explícita de papel/escopo (ex.: require_role('admin')) em todas as funções administrativas, ações em lote e endpoints de configuração do sistema.
+      2. Validar separadamente permissões de leitura (GET) e escrita/exclusão (POST, PUT, PATCH, DELETE), evitando reutilizar o mesmo handler sem diferenciação de privilégio.
+      3. Desabilitar métodos HTTP não utilizados nas rotas e auditar todas as rotas registradas na aplicação (ex.: tabela de rotas do framework) antes de publicar.
+      4. Adicionar testes automatizados executando chamadas administrativas com token de usuário comum e confirmando retorno HTTP 403.
 
   # ---------------------------------------------------------------------------
-  # 3. Credenciais e Segredos
+  # 3. Credenciais e Segredos (4 itens)
   # ---------------------------------------------------------------------------
   - id: SEC-01
     categoria: "Credenciais e Segredos"
@@ -107,9 +159,10 @@ items:
     titulo_achado: "Credenciais ou segredos hardcoded no código-fonte"
     descricao_achado: "Chaves de API, segredos de sessão ou credenciais estão definidos diretamente no código-fonte, expondo segredos a qualquer pessoa com acesso ao repositório."
     recomendacao: >-
-      1. Remover todos os segredos hardcoded do código-fonte e substituí-los por leitura via variáveis de ambiente ou cofre de segredos.
-      2. Rotacionar imediatamente todas as chaves, tokens e senhas que já foram expostas no código ou no histórico Git.
-      3. Configurar gitleaks no pre-commit e no pipeline CI para bloquear novos vazamentos de segredos.
+      1. Remover todos os segredos hardcoded do código-fonte e substituí-los por leitura via variáveis de ambiente (os.getenv) ou gerenciador de segredos, falhando na inicialização caso um segredo obrigatório esteja ausente em produção.
+      2. Revogar e rotacionar imediatamente todas as chaves, tokens e senhas que já foram expostas no código ou no histórico Git.
+      3. Configurar gitleaks no hook de pre-commit e no pipeline CI para bloquear automaticamente novos commits contendo segredos.
+      4. Verificar o histórico e os arquivos atuais executando gitleaks detect na raiz do repositório até obter zero ocorrências.
 
   - id: SEC-02
     categoria: "Credenciais e Segredos"
@@ -121,9 +174,10 @@ items:
     titulo_achado: "Uso de credenciais padrão ou fracas na aplicação"
     descricao_achado: "A aplicação mantém contas administrativas com senhas padrão (ex.: admin/admin) ou credenciais triviais conhecidas, facilitando acesso imediato não autorizado."
     recomendacao: >-
-      1. Desabilitar ou remover todas as contas de teste e credenciais padrão antes da implantação.
-      2. Exigir geração de senha forte e única na inicialização do sistema ou via fluxo seguro de provisionamento.
-      3. Aplicar política mínima de complexidade e bloqueio contra senhas comuns conhecidas.
+      1. Remover ou desabilitar todas as contas de demonstração, sementes de teste (seed users) e credenciais padrão antes da implantação fora do ambiente didático isolado.
+      2. Exigir definição de senha forte e única na inicialização do sistema (via CLI interativa ou variável de ambiente temporária) em vez de embutir senha fixa no código.
+      3. Revisar serviços auxiliares (banco de dados, filas, painéis internos) garantindo que nenhum utilize usuário/senha de fábrica.
+      4. Validar no checklist de deploy tentando autenticar com credenciais padrão conhecidas e confirmando recusa imediata.
 
   - id: SEC-03
     categoria: "Credenciais e Segredos"
@@ -135,12 +189,28 @@ items:
     titulo_achado: "Risco de exposição de arquivos de segredos no repositório"
     descricao_achado: "Arquivos locais contendo segredos não estão protegidos no .gitignore ou não passam por verificação automatizada de detecção de segredos antes do commit."
     recomendacao: >-
-      1. Incluir .env, *.pem, *.key e arquivos locais de credenciais no .gitignore e fornecer apenas um arquivo .env.example com valores fictícios.
-      2. Instalar pre-commit com gitleaks e detect-private-key localmente e no CI.
-      3. Caso algum arquivo sensível tenha sido versionado anteriormente, rotacionar as credenciais e limpar o histórico conforme política da equipe.
+      1. Incluir .env, .env.*, *.pem, *.key, *.p12 e arquivos de banco local (*.db, *.sqlite3) no .gitignore, versionando apenas um arquivo .env.example com valores fictícios.
+      2. Ativar hooks de pre-commit com gitleaks e detect-private-key localmente e replicar a mesma checagem no pipeline de CI.
+      3. Caso algum arquivo sensível tenha sido versionado no passado, rotacionar todas as credenciais expostas e limpar o arquivo do histórico Git com git filter-repo.
+      4. Confirmar com git ls-files que nenhum arquivo .env, chave privada ou banco de dados está rastreado pelo repositório.
+
+  - id: SEC-04
+    categoria: "Credenciais e Segredos"
+    pergunta: "Chaves criptográficas e tokens de assinatura possuem alta entropia, são distintos entre ambientes (dev/homolog/prod) e passam por rotação periódica?"
+    referencia: "OWASP A02:2021 / CWE-321"
+    severidade_base: media
+    impacto: alto
+    esforco: medio
+    titulo_achado: "Reutilização de segredos entre ambientes ou uso de chaves com baixa entropia"
+    descricao_achado: "A mesma chave de assinatura/sessão é compartilhada entre desenvolvimento e produção, gerada de forma previsível ou nunca rotacionada, ampliando o alcance de um vazamento."
+    recomendacao: >-
+      1. Gerar segredos criptográficos exclusivamente com gerador seguro (CSPRNG, ex.: python -c 'import secrets; print(secrets.token_urlsafe(32))') garantindo pelo menos 256 bits de entropia.
+      2. Manter credenciais, chaves de assinatura e tokens completamente isolados entre desenvolvimento, homologação e produção, nunca reutilizando segredos de produção em máquinas locais.
+      3. Suportar rotação planejada de chaves (ex.: identificador kid em JWT ou janela temporária com chave atual e anterior) e documentar o procedimento de rotação emergencial.
+      4. Auditar periodicamente o inventário de tokens e chaves de API, revogando imediatamente credenciais inativas ou de integrantes desligados.
 
   # ---------------------------------------------------------------------------
-  # 4. Validação de Entrada
+  # 4. Validação de Entrada (7 itens)
   # ---------------------------------------------------------------------------
   - id: VAL-01
     categoria: "Validação de Entrada"
@@ -152,9 +222,10 @@ items:
     titulo_achado: "Risco de SQL Injection por construção dinâmica de consultas"
     descricao_achado: "Entradas fornecidas pelo usuário são concatenadas ou interpoladas diretamente em instruções SQL, permitindo leitura, alteração ou exclusão indevida de dados."
     recomendacao: >-
-      1. Substituir qualquer concatenação ou f-string em comandos SQL por consultas parametrizadas (placeholders ? ou :param).
-      2. Para cláusulas que não aceitam parâmetros (como ORDER BY dinâmico), validar o valor contra uma lista explícita de colunas permitidas (allowlist).
-      3. Incluir testes automatizados com payloads clássicos de SQL Injection garantindo que não alterem o comportamento da consulta.
+      1. Substituir toda concatenação, formatação (%) ou f-string em comandos SQL por consultas parametrizadas utilizando placeholders seguros (? no SQLite ou :param no ORM/driver).
+      2. Para identificadores dinâmicos que não aceitam bind parameters (como nome de coluna em ORDER BY), validar o valor contra uma allowlist fixa no código do servidor.
+      3. Executar análise estática (ex.: Semgrep com regras de SQL Injection) no CI para detectar regressões em consultas ao banco.
+      4. Criar testes automatizados enviando payloads clássicos de SQL Injection (como ' OR '1'='1 ou '; DROP TABLE ...) confirmando armazenamento literal e integridade das tabelas.
 
   - id: VAL-02
     categoria: "Validação de Entrada"
@@ -166,9 +237,10 @@ items:
     titulo_achado: "Vulnerabilidade potencial a Cross-Site Scripting (XSS)"
     descricao_achado: "Conteúdos fornecidos pelo usuário são inseridos no DOM ou em templates HTML sem escape contextual adequado, possibilitando execução arbitrária de scripts no navegador."
     recomendacao: >-
-      1. Utilizar textContent em vez de innerHTML no JavaScript e manter auto-escape habilitado no motor de templates.
-      2. Caso seja indispensável renderizar HTML rico, sanitizá-lo com biblioteca confiável baseada em allowlist de tags e atributos seguros.
-      3. Combinar o escape contextual com Content-Security-Policy (CSP) restritivo como defesa em profundidade.
+      1. Utilizar textContent e createTextNode em vez de innerHTML, outerHTML ou insertAdjacentHTML no JavaScript, e manter o auto-escape ativado no motor de templates do servidor (ex.: html.escape ou Jinja2 autoescape).
+      2. Validar esquemas de URLs fornecidas por usuários antes de atribuí-las a href ou src, permitindo apenas http://, https:// ou caminhos relativos e bloqueando javascript: e data:.
+      3. Caso a exibição de HTML rico seja estritamente necessária, sanitizá-lo com biblioteca consolidada baseada em allowlist estrita (ex.: DOMPurify) e reforçar com CSP restritivo.
+      4. Testar formulários e listagens com payloads como <script>alert(1)</script> e <img src=x onerror=alert(1)> garantindo renderização como texto literal.
 
   - id: VAL-03
     categoria: "Validação de Entrada"
@@ -180,12 +252,73 @@ items:
     titulo_achado: "Validação insuficiente de entrada no servidor ou ausência de proteção CSRF"
     descricao_achado: "A aplicação não valida rigorosamente os esquemas de entrada no servidor ou permite requisições de mudança de estado baseadas em cookies sem token anti-CSRF."
     recomendacao: >-
-      1. Definir esquemas estritos de validação no servidor (ex.: Pydantic) com tipos, limites de tamanho, allowlists e rejeição de campos inesperados.
-      2. Proteger endpoints que alteram estado autenticados por cookie utilizando tokens anti-CSRF e cookies com SameSite adequado.
-      3. Rejeitar payloads malformados com códigos HTTP 400/422 e mensagens claras sem expor detalhes internos.
+      1. Definir esquemas estritos de validação no backend (ex.: modelos Pydantic com extra='forbid', tipos explícitos, limites min_length/max_length e enums Literal), tratando a validação no frontend apenas como melhoria de usabilidade.
+      2. Proteger formulários e endpoints que alteram estado autenticados por cookie com tokens anti-CSRF (Synchronizer Token ou Double Submit Cookie) somados a SameSite=Lax/Strict.
+      3. Retornar códigos HTTP 400/422 para payloads inválidos com mensagens claras de campo sem expor detalhes internos da stack.
+      4. Testar os endpoints enviando tipos incorretos, campos extras inesperados e strings acima do limite máximo para confirmar rejeição determinística.
+
+  - id: VAL-04
+    categoria: "Validação de Entrada"
+    pergunta: "A aplicação evita execução de comandos do sistema operacional com entrada do usuário (shell=True) e bloqueia uso de eval/exec dinâmicos?"
+    referencia: "OWASP A03:2021 / CWE-78"
+    severidade_base: critica
+    impacto: alto
+    esforco: medio
+    titulo_achado: "Risco de OS Command Injection ou execução arbitrária de código"
+    descricao_achado: "Dados externos alcançam chamadas de shell do sistema operacional ou avaliadores dinâmicos (eval/exec), permitindo execução remota de comandos arbitrários no servidor."
+    recomendacao: >-
+      1. Substituir chamadas a comandos de sistema por APIs nativas da linguagem sempre que possível, eliminando completamente o uso de os.system, eval e exec sobre dados externos.
+      2. Quando a invocação de um binário externo for indispensável, usar subprocess.run com lista de argumentos e shell=False, passando caminhos fixos e validando argumentos contra uma allowlist estrita.
+      3. Usar separador explícito de opções (--) antes de argumentos variáveis para evitar injeção de flags (Argument Injection) no executável chamado.
+      4. Incluir regra SAST (Semgrep) no pipeline CI para sinalizar automaticamente qualquer uso de shell=True, os.system ou eval no código-fonte.
+
+  - id: VAL-05
+    categoria: "Validação de Entrada"
+    pergunta: "Operações com arquivos e uploads validam nome, extensão, tipo MIME e tamanho, impedindo Path Traversal (../) e execução de arquivos enviados?"
+    referencia: "OWASP A01:2021 / CWE-22"
+    severidade_base: alta
+    impacto: alto
+    esforco: medio
+    titulo_achado: "Vulnerabilidade potencial a Path Traversal ou upload inseguro de arquivos"
+    descricao_achado: "Nomes de arquivo ou caminhos controlados pelo usuário são concatenados diretamente em operações de disco ou uploads são aceitos sem validação rígida, expondo arquivos arbitrários do servidor."
+    recomendacao: >-
+      1. Normalizar e resolver caminhos com Path.resolve() verificando explicitamente se o destino permanece dentro do diretório-base permitido (Path.is_relative_to), rejeitando qualquer tentativa de travessia (..).
+      2. Em uploads, validar tamanho máximo, extensão por allowlist e assinatura real do conteúdo (magic bytes), nunca confiando apenas no cabeçalho Content-Type enviado pelo navegador.
+      3. Renomear arquivos salvos com identificadores aleatórios (ex.: UUID) fora da pasta pública executável e servi-los com Content-Disposition: attachment e X-Content-Type-Options: nosniff.
+      4. Testar rotas de download/upload com nomes maliciosos como ../../etc/passwd e extensões duplas confirmando bloqueio com HTTP 400/403.
+
+  - id: VAL-06
+    categoria: "Validação de Entrada"
+    pergunta: "Requisições HTTP disparadas pelo servidor (webhooks, integrações, scanners) e redirecionamentos validam URLs contra SSRF e Open Redirect?"
+    referencia: "OWASP A10:2021 / CWE-918"
+    severidade_base: alta
+    impacto: alto
+    esforco: alto
+    titulo_achado: "Risco de Server-Side Request Forgery (SSRF) ou Open Redirect"
+    descricao_achado: "O backend realiza requisições para URLs fornecidas pelo usuário ou redireciona clientes sem validar esquema, destino e resolução DNS, permitindo acesso a serviços internos ou phishing."
+    recomendacao: >-
+      1. Restringir URLs aceitas exclusivamente aos esquemas http e https, validando host contra uma allowlist explícita quando a aplicação se integrar apenas a serviços conhecidos.
+      2. Em ambientes de produção expostos, bloquear acesso de saída a faixas privadas, loopback (127.0.0.0/8, ::1) e endpoints de metadados em nuvem (169.254.169.254), revalidando cada salto de redirecionamento.
+      3. Para redirecionamentos após login (parâmetros next/redirect), permitir apenas caminhos relativos locais iniciados por uma única barra (/) sem host externo.
+      4. Configurar timeouts curtos e limite máximo de redirecionamentos no cliente HTTP do servidor e testar URLs com esquemas file://, ftp:// e hosts não autorizados.
+
+  - id: VAL-07
+    categoria: "Validação de Entrada"
+    pergunta: "A aplicação evita desserialização insegura de dados não confiáveis (ex.: pickle, yaml.load sem SafeLoader) e verifica integridade de formatos e recursos?"
+    referencia: "OWASP A08:2021 / CWE-502"
+    severidade_base: alta
+    impacto: alto
+    esforco: medio
+    titulo_achado: "Risco de desserialização insegura ou falha de integridade de dados"
+    descricao_achado: "Dados externos ou arquivos de configuração são desserializados com parsers capazes de instanciar objetos arbitrários, ou scripts externos são carregados sem controle de integridade."
+    recomendacao: >-
+      1. Utilizar exclusivamente formatos de dados seguros (JSON ou YAML via yaml.safe_load), proibindo pickle.loads, marshal e yaml.load sem SafeLoader sobre qualquer entrada externa.
+      2. Validar a estrutura dos dados desserializados com schemas tipados antes de processá-los na lógica de negócio e assinar criptograficamente tokens ou cookies que carreguem estado no cliente.
+      3. Hospedar bibliotecas frontend localmente (como recomenda a arquitetura do AppHardener) ou exigir atributo integrity (Subresource Integrity — SRI) ao referenciar recursos estáticos externos.
+      4. Verificar via revisão de código e Semgrep a ausência de desserializadores inseguros e testar arquivos malformados confirmando rejeição segura.
 
   # ---------------------------------------------------------------------------
-  # 5. Headers de Segurança
+  # 5. Headers de Segurança (6 itens)
   # ---------------------------------------------------------------------------
   - id: HDR-01
     categoria: "Headers de Segurança"
@@ -197,9 +330,10 @@ items:
     titulo_achado: "Ausência de cabeçalho Content-Security-Policy (CSP)"
     descricao_achado: "A aplicação não define uma política CSP restritiva, reduzindo a camada de defesa contra execução de scripts maliciosos (XSS) e carregamento de recursos não confiáveis."
     recomendacao: >-
-      1. Configurar o cabeçalho Content-Security-Policy nas respostas HTTP restringindo origens permitidas (ex.: default-src 'self'; script-src 'self'; object-src 'none').
-      2. Evitar diretivas permissivas como 'unsafe-inline' e 'unsafe-eval' sempre que possível.
-      3. Validar o funcionamento das telas em modo Content-Security-Policy-Report-Only antes de ativar o bloqueio estrito se houver scripts legados.
+      1. Configurar um middleware global ou proxy reverso para enviar Content-Security-Policy restritivo em todas as respostas (ex.: default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none').
+      2. Remover scripts inline, handlers onclick/onload no HTML e estilos inline, eliminando a necessidade das diretivas permissivas 'unsafe-inline', 'unsafe-eval' e origens curinga (*).
+      3. Em sistemas legados, testar inicialmente com Content-Security-Policy-Report-Only para identificar recursos bloqueados antes de ativar a política em modo bloqueio.
+      4. Validar o cabeçalho nas respostas reais com curl -I ou pelo scanner passivo do AppHardener e inspecionar o console do navegador para garantir zero violações de CSP.
 
   - id: HDR-02
     categoria: "Headers de Segurança"
@@ -211,8 +345,9 @@ items:
     titulo_achado: "Ausência de cabeçalho X-Frame-Options"
     descricao_achado: "A aplicação pode ser embutida em iframes de terceiros, expondo usuários a ataques de Clickjacking."
     recomendacao: >-
-      1. Adicionar o cabeçalho X-Frame-Options: DENY (ou SAMEORIGIN, se iframes internos forem estritamente necessários) em todas as respostas HTTP.
-      2. Complementar a proteção definindo a diretiva frame-ancestors 'none' (ou 'self') no cabeçalho Content-Security-Policy.
+      1. Configurar middleware global ou servidor web para enviar X-Frame-Options: DENY em todas as respostas HTTP (ou SAMEORIGIN apenas se iframes do mesmo domínio forem necessários).
+      2. Complementar a proteção moderna contra Clickjacking adicionando a diretiva frame-ancestors 'none' (ou 'self') no cabeçalho Content-Security-Policy.
+      3. Confirmar a emissão do cabeçalho em páginas HTML e endpoints da API usando curl -I ou o scanner passivo do AppHardener.
 
   - id: HDR-03
     categoria: "Headers de Segurança"
@@ -224,9 +359,10 @@ items:
     titulo_achado: "Ausência de cabeçalho Strict-Transport-Security (HSTS)"
     descricao_achado: "Sem HSTS, o navegador pode tentar conexões iniciais via HTTP puro, deixando a sessão vulnerável a ataques de downgrade (SSL stripping)."
     recomendacao: >-
-      1. Garantir que toda a aplicação responda corretamente sobre HTTPS com certificado válido.
-      2. Enviar o cabeçalho Strict-Transport-Security: max-age=31536000; includeSubDomains nas respostas HTTPS.
-      3. Começar com max-age menor em testes (ex.: 300 segundos) e aumentar gradualmente após validar todos os subdomínios.
+      1. Garantir que toda a aplicação e eventuais subdomínios respondam corretamente sobre HTTPS com certificado TLS válido.
+      2. Configurar o proxy reverso ou middleware para emitir Strict-Transport-Security: max-age=31536000; includeSubDomains nas respostas HTTPS.
+      3. Iniciar a adoção com um max-age curto em homologação (ex.: max-age=300) e aumentar gradualmente para 1 ano após confirmar ausência de recursos quebrados.
+      4. Conferir a presença e a validade do max-age positivo via curl -I https://seu-dominio ou pelo scanner passivo do AppHardener.
 
   - id: HDR-04
     categoria: "Headers de Segurança"
@@ -238,8 +374,9 @@ items:
     titulo_achado: "Ausência de cabeçalho X-Content-Type-Options nosniff"
     descricao_achado: "Sem a diretiva nosniff, navegadores podem inferir o tipo MIME de arquivos servidos (MIME sniffing), favorecendo execução indevida de conteúdo enviado por usuários."
     recomendacao: >-
-      1. Configurar um middleware global ou o proxy reverso para enviar X-Content-Type-Options: nosniff em todas as respostas HTTP.
-      2. Garantir que o cabeçalho Content-Type correto seja explicitamente informado em cada endpoint e arquivo estático.
+      1. Adicionar um middleware global ou regra no servidor web enviando X-Content-Type-Options: nosniff em todas as respostas HTTP (incluindo arquivos estáticos e uploads).
+      2. Definir explicitamente o cabeçalho Content-Type correto (com charset=utf-8 para texto/HTML/JSON) em todas as rotas da aplicação.
+      3. Validar o cabeçalho em respostas HTML, JSON, CSS e JS por meio de testes automatizados e do scanner passivo.
 
   - id: HDR-05
     categoria: "Headers de Segurança"
@@ -251,11 +388,26 @@ items:
     titulo_achado: "Ausência ou configuração permissiva de Referrer-Policy"
     descricao_achado: "URLs completas, incluindo parâmetros e caminhos internos, podem vazar no cabeçalho Referer ao navegar para domínios externos."
     recomendacao: >-
-      1. Adicionar o cabeçalho Referrer-Policy: strict-origin-when-cross-origin (ou no-referrer para rotas altamente sensíveis) em todas as respostas.
-      2. Evitar trafegar tokens, senhas ou identificadores sensíveis em query strings de URLs.
+      1. Configurar o cabeçalho Referrer-Policy: strict-origin-when-cross-origin globalmente (ou no-referrer em rotas com links de recuperação e dados altamente sensíveis).
+      2. Evitar trafegar tokens, códigos de redefinição, senhas ou identificadores pessoais em query strings de URLs, preferindo corpo POST ou cabeçalhos apropriados.
+      3. Verificar a presença do valor restritivo nas respostas HTTP utilizando curl -I ou o scanner passivo do AppHardener.
+
+  - id: HDR-06
+    categoria: "Headers de Segurança"
+    pergunta: "A aplicação envia o cabeçalho Permissions-Policy restritivo desabilitando APIs sensíveis do navegador não utilizadas (câmera, microfone, geolocalização)?"
+    referencia: "OWASP A05:2021 / CWE-693"
+    severidade_base: baixa
+    impacto: baixo
+    esforco: medio
+    titulo_achado: "Ausência de cabeçalho Permissions-Policy restritivo"
+    descricao_achado: "Sem Permissions-Policy, scripts injetados ou conteúdos embutidos podem solicitar acesso desnecessário a recursos do dispositivo do usuário como câmera, microfone e geolocalização."
+    recomendacao: >-
+      1. Mapear quais APIs sensíveis do navegador a aplicação realmente utiliza (em geral nenhuma em sistemas administrativos ou painéis internos).
+      2. Configurar o cabeçalho Permissions-Policy no middleware ou proxy reverso desabilitando recursos não utilizados (ex.: camera=(), microphone=(), geolocation=(), payment=(), usb=()).
+      3. Validar no navegador e com testes automatizados que todas as funcionalidades legítimas continuam operando normalmente após restringir as permissões.
 
   # ---------------------------------------------------------------------------
-  # 6. Exposição de Endpoints
+  # 6. Exposição de Endpoints (3 itens)
   # ---------------------------------------------------------------------------
   - id: EXP-01
     categoria: "Exposição de Endpoints"
@@ -267,9 +419,10 @@ items:
     titulo_achado: "Exposição pública de arquivos ou diretórios sensíveis"
     descricao_achado: "Recursos internos como diretório .git, arquivo .env, backups ou arquivos de banco de dados estão acessíveis publicamente via HTTP, permitindo extração de código-fonte e segredos."
     recomendacao: >-
-      1. Bloquear no servidor web/proxy reverso o acesso a arquivos ocultos (.*), backups (*.bak, *.sql, *.db) e arquivos de configuração.
-      2. Servir arquivos estáticos exclusivamente a partir de um diretório público isolado (ex.: static/ ou frontend/), nunca a partir da raiz do projeto.
-      3. Rotacionar imediatamente qualquer segredo contido em arquivos que tenham ficado acessíveis.
+      1. Bloquear no servidor web ou proxy reverso qualquer requisição a arquivos ocultos (/.git, /.env), backups (*.bak, *.old, *.sql), bancos (*.db, *.sqlite3) e arquivos de log.
+      2. Servir arquivos estáticos exclusivamente a partir de subdiretórios públicos dedicados (ex.: static/, css/, js/), nunca montando a raiz do projeto no servidor HTTP.
+      3. Rotacionar imediatamente quaisquer credenciais ou chaves contidas em arquivos que tenham ficado expostos mesmo que temporariamente.
+      4. Validar via testes automatizados e scanner passivo que GET /.git/HEAD, GET /.env e GET /backup.sql retornam HTTP 404 ou 403.
 
   - id: EXP-02
     categoria: "Exposição de Endpoints"
@@ -281,12 +434,26 @@ items:
     titulo_achado: "Exposição indevida de painel administrativo ou documentação de API"
     descricao_achado: "Interfaces administrativas ou especificações interativas de API estão acessíveis publicamente sem autenticação, facilitando mapeamento de superfície de ataque e exploração."
     recomendacao: >-
-      1. Desabilitar rotas de documentação interativa (docs_url=None, redoc_url=None, openapi_url=None) em produção ou protegê-las atrás de autenticação.
-      2. Restringir painéis administrativos por autenticação forte, autorização estrita e, quando possível, rede privada/VPN ou lista de IPs autorizados.
-      3. Remover endpoints de diagnóstico ou depuração utilizados apenas durante o desenvolvimento.
+      1. Desabilitar rotas de documentação automática em produção (ex.: docs_url=None, redoc_url=None, openapi_url=None no FastAPI controlados por variável de ambiente) ou protegê-las por autenticação.
+      2. Restringir painéis administrativos (/admin) com autenticação forte, verificação de papel administrativo e, sempre que possível, acesso limitado a VPN ou lista de IPs autorizados.
+      3. Remover endpoints temporários de teste e validar via requisições HTTP anônimas que /docs, /redoc, /openapi.json e /admin não ficam abertos indevidamente.
+
+  - id: EXP-03
+    categoria: "Exposição de Endpoints"
+    pergunta: "A listagem de diretórios (directory listing), métodos HTTP obsoletos (TRACE/TRACK) e endpoints de diagnóstico (/debug, /metrics, /actuator) estão desativados?"
+    referencia: "OWASP A05:2021 / CWE-548"
+    severidade_base: media
+    impacto: medio
+    esforco: baixo
+    titulo_achado: "Exposição de listagem de diretórios ou endpoints internos de diagnóstico"
+    descricao_achado: "O servidor web permite listar arquivos de diretórios, responde a métodos HTTP desnecessários ou expõe rotas de telemetria/debug sem autenticação, revelando estrutura interna da aplicação."
+    recomendacao: >-
+      1. Desativar directory listing no servidor web ou proxy reverso (ex.: autoindex off no Nginx ou Options -Indexes no Apache) e desabilitar os métodos TRACE e TRACK.
+      2. Proteger ou isolar na rede interna endpoints operacionais como /metrics, /debug, /status detalhado e /actuator, mantendo público apenas um /health mínimo sem metadados internos.
+      3. Confirmar com requisições diretas (GET /static/, TRACE /, GET /debug) que o servidor responde com HTTP 403, 404 ou 405 sem listar arquivos ou variáveis de ambiente.
 
   # ---------------------------------------------------------------------------
-  # 7. Mensagens de Erro
+  # 7. Mensagens de Erro (3 itens)
   # ---------------------------------------------------------------------------
   - id: ERR-01
     categoria: "Mensagens de Erro"
@@ -298,9 +465,10 @@ items:
     titulo_achado: "Vazamento de detalhes internos em mensagens de erro ou modo debug ativo"
     descricao_achado: "A aplicação retorna stack traces, caminhos de arquivo, mensagens de banco de dados ou páginas interativas de debug para o cliente em caso de exceção."
     recomendacao: >-
-      1. Desativar explicitamente o modo debug (ex.: DEBUG=False) em qualquer ambiente acessível a usuários.
-      2. Configurar manipuladores globais de exceção para devolver mensagens genéricas ao cliente (ex.: "Erro interno do servidor").
-      3. Registrar os detalhes técnicos completos apenas nos logs internos do servidor com correlação por ID de requisição.
+      1. Desativar explicitamente o modo debug (ex.: DEBUG=False, reload=False e depuradores interativos desligados) em qualquer ambiente acessível a usuários.
+      2. Configurar manipuladores globais de exceção (HTTP 404 e 500) retornando mensagens genéricas padronizadas ao cliente (ex.: 'Erro interno do servidor') sem stack trace, SQL ou caminhos do sistema de arquivos.
+      3. Gravar o stack trace completo apenas nos logs internos do servidor associado a um identificador de correlação (request_id) para diagnóstico pela equipe.
+      4. Testar rotas inexistentes e cenários de erro forçado confirmando ausência de palavras-chave como Traceback, File '...', sqlite3 ou versões de framework na resposta HTTP.
 
   - id: ERR-02
     categoria: "Mensagens de Erro"
@@ -308,16 +476,32 @@ items:
     referencia: "OWASP A07:2021 / CWE-204"
     severidade_base: baixa
     impacto: baixo
-    esforco: baixo
+    esforco: medio
     titulo_achado: "Possibilidade de enumeração de usuários por mensagens de erro distintas"
     descricao_achado: "Respostas diferentes para usuário inexistente e senha incorreta permitem que atacantes identifiquem contas válidas na aplicação."
     recomendacao: >-
-      1. Padronizar a mensagem de falha de autenticação (ex.: "Credenciais inválidas") independentemente de o usuário existir ou de a senha estar incorreta.
-      2. Aplicar o mesmo comportamento no fluxo de recuperação de senha (ex.: "Se o e-mail estiver cadastrado, enviaremos instruções").
-      3. Manter tempos de resposta semelhantes para contas válidas e inválidas para reduzir vazamento por temporização.
+      1. Padronizar a mensagem e o código HTTP de falha no login (ex.: HTTP 401 com 'Credenciais inválidas') tanto para usuário inexistente quanto para senha incorreta.
+      2. Aplicar mensagem neutra idêntica na recuperação de senha e no cadastro (ex.: 'Se o e-mail estiver cadastrado, enviaremos instruções') sem revelar existência da conta.
+      3. Executar uma verificação dummy de hash quando o usuário não existir para manter tempos de resposta equivalentes e reduzir vazamento por análise de temporização.
+      4. Validar em testes automatizados que a resposta HTTP e o corpo retornados para conta existente e conta inexistente são idênticos.
+
+  - id: ERR-03
+    categoria: "Mensagens de Erro"
+    pergunta: "Eventos relevantes de segurança (falhas de login, acessos negados 403, exceções 500 e ações administrativas) são registrados em logs estruturados sem gravar dados sensíveis?"
+    referencia: "OWASP A09:2021 / CWE-778"
+    severidade_base: media
+    impacto: medio
+    esforco: medio
+    titulo_achado: "Logging de segurança e auditoria insuficiente ou inseguro"
+    descricao_achado: "A aplicação não registra eventos críticos de segurança ou não sanitiza entradas gravadas em log, dificultando detecção de incidentes e permitindo forjamento de linhas (log injection)."
+    recomendacao: >-
+      1. Registrar em formato estruturado (JSON com timestamp UTC, IP, rota, usuário e resultado) eventos de login bem-sucedido/falho, respostas 401/403, erros 500 e operações administrativas críticas.
+      2. Sanitizar caracteres de quebra de linha (\r, \n) e caracteres de controle em dados controlados pelo usuário antes de logá-los para impedir log injection.
+      3. Nunca gravar senhas, tokens de sessão, cabeçalhos Authorization, chaves de API ou dados pessoais sensíveis nos registros de log.
+      4. Revisar os logs gerados durante testes de falha e sucesso para confirmar rastreabilidade completa e ausência de vazamento de segredos.
 
   # ---------------------------------------------------------------------------
-  # 8. Dados Sensíveis
+  # 8. Dados Sensíveis (3 itens)
   # ---------------------------------------------------------------------------
   - id: DATA-01
     categoria: "Dados Sensíveis"
@@ -329,9 +513,10 @@ items:
     titulo_achado: "Tráfego sem criptografia HTTPS ou ausência de redirecionamento seguro"
     descricao_achado: "A aplicação aceita tráfego em texto claro via HTTP sem redirecionar para HTTPS, expondo credenciais, cookies e dados de usuários a interceptação na rede."
     recomendacao: >-
-      1. Provisionar certificado TLS válido (ex.: Let's Encrypt ou CA interna confiável) no proxy reverso/servidor web.
-      2. Configurar redirecionamento permanente (HTTP 301/308) de todas as requisições HTTP para HTTPS.
-      3. Desabilitar protocolos obsoletos (TLS 1.0/1.1) mantendo apenas TLS 1.2 e TLS 1.3 com cifras seguras.
+      1. Provisionar certificado TLS válido (ex.: Let's Encrypt ou CA institucional confiável) no proxy reverso/servidor web e renovar automaticamente antes do vencimento.
+      2. Configurar redirecionamento permanente (HTTP 301 ou 308) de todas as requisições recebidas na porta 80 (HTTP) para a URL equivalente em HTTPS (porta 443).
+      3. Desabilitar protocolos obsoletos (SSLv3, TLS 1.0 e TLS 1.1), habilitando apenas TLS 1.2 e TLS 1.3 com suítes de cifras modernas (AEAD / Forward Secrecy).
+      4. Testar o acesso via http:// com curl -I ou com o scanner passivo do AppHardener confirmando redirecionamento imediato para https://.
 
   - id: DATA-02
     categoria: "Dados Sensíveis"
@@ -343,12 +528,28 @@ items:
     titulo_achado: "Exposição excessiva ou cache inseguro de dados sensíveis"
     descricao_achado: "A aplicação serializa atributos internos/sensíveis nas respostas, grava credenciais em logs ou permite cache intermediário de dados autenticados."
     recomendacao: >-
-      1. Utilizar schemas de saída explícitos (DTOs/Pydantic response_model) contendo apenas os campos estritamente necessários ao cliente.
-      2. Filtrar ou mascarar senhas, tokens, chaves e dados pessoais sensíveis antes de gravá-los em logs.
-      3. Enviar Cache-Control: no-store em respostas com dados autenticados ou pessoais para evitar armazenamento indevido em proxies e navegadores.
+      1. Definir schemas de saída explícitos (DTOs ou response_model no FastAPI) contendo apenas os campos estritamente necessários ao cliente, removendo hashes de senha, segredos e metadados internos.
+      2. Enviar Cache-Control: no-store (e Pragma: no-cache quando aplicável) em respostas autenticadas ou com dados pessoais para impedir armazenamento em proxies compartilhados e histórico do navegador.
+      3. Mascarar ou omitir dados pessoais sensíveis (CPF, tokens, chaves) em logs, telas de resumo e exportações sempre que a exibição integral não for necessária.
+      4. Inspecionar os payloads JSON retornados pela API e os cabeçalhos HTTP confirmando ausência de campos internos extras e presença de Cache-Control: no-store.
+
+  - id: DATA-03
+    categoria: "Dados Sensíveis"
+    pergunta: "Dados sensíveis armazenados em repouso (banco de dados, arquivos locais e backups) possuem proteção criptográfica, permissões restritas de arquivo e política de retenção mínima?"
+    referencia: "OWASP A02:2021 / CWE-311"
+    severidade_base: alta
+    impacto: alto
+    esforco: alto
+    titulo_achado: "Proteção inadequada de dados sensíveis em repouso ou em backups"
+    descricao_achado: "Bancos de dados, arquivos locais (como SQLite) ou backups armazenam informações sensíveis sem criptografia, com permissões excessivas no sistema de arquivos ou retenção indefinida."
+    recomendacao: >-
+      1. Aplicar criptografia em repouso (criptografia de disco/volume e, para campos críticos como tokens de integração ou PII sensível, criptografia autenticada como AES-256-GCM com chave gerenciada fora do banco).
+      2. Restringir permissões no sistema de arquivos para bancos locais (ex.: chmod 600 no arquivo .db e chmod 700 no diretório de dados), mantendo backups criptografados e fora da pasta pública do servidor web.
+      3. Coletar e reter apenas os dados pessoais estritamente necessários à finalidade da aplicação, definindo rotina de descarte/anonimização alinhada à privacidade (LGPD).
+      4. Auditar periodicamente permissões de arquivos de banco/backups e validar a restauração segura de backups criptografados.
 
   # ---------------------------------------------------------------------------
-  # 9. Superfície de Rede
+  # 9. Superfície de Rede (4 itens)
   # ---------------------------------------------------------------------------
   - id: NET-01
     categoria: "Superfície de Rede"
@@ -360,8 +561,9 @@ items:
     titulo_achado: "Exposição de banner de servidor ou tecnologia nos cabeçalhos HTTP"
     descricao_achado: "Os cabeçalhos HTTP revelam o nome e a versão exata do servidor web ou framework, facilitando o reconhecimento de vulnerabilidades conhecidas (fingerprinting)."
     recomendacao: >-
-      1. Desabilitar ou mascarar cabeçalhos como Server e X-Powered-By na configuração do servidor web/proxy reverso (ex.: server_tokens off no Nginx).
-      2. Manter servidor web, runtime e dependências atualizados independentemente da ocultação do banner.
+      1. Suprimir ou tornar genéricos cabeçalhos de identificação no servidor web e no runtime (ex.: server_header=False no Uvicorn, server_tokens off no Nginx e remoção de X-Powered-By).
+      2. Manter servidor web, runtime e bibliotecas continuamente atualizados, tratando a ocultação de banner como defesa complementar de redução de superfície.
+      3. Confirmar com curl -I ou pelo scanner passivo do AppHardener que os cabeçalhos Server com versão e X-Powered-By não são retornados.
 
   - id: NET-02
     categoria: "Superfície de Rede"
@@ -373,6 +575,36 @@ items:
     titulo_achado: "Superfície de rede excessivamente exposta ou política CORS permissiva"
     descricao_achado: "Serviços internos escutam em 0.0.0.0 sem necessidade ou a aplicação permite origens CORS arbitrárias (*), ampliando a superfície de ataque de rede e entre origens."
     recomendacao: >-
-      1. Vincular serviços internos e administrativos exclusivamente a 127.0.0.1 ou interface de rede privada, expondo apenas o proxy reverso necessário.
-      2. Configurar CORS com lista explícita de origens confiáveis e nunca combinar Access-Control-Allow-Origin: * com Access-Control-Allow-Credentials: true.
-      3. Auditar portas abertas no host e aplicar regras de firewall restritivas (default deny para entrada).
+      1. Vincular ferramentas locais e serviços internos exclusivamente à interface de loopback (127.0.0.1) ou rede privada, expondo na borda apenas as portas estritamente necessárias (80/443).
+      2. Configurar CORS com allowlist explícita de origens, métodos e cabeçalhos confiáveis, nunca combinando Access-Control-Allow-Origin: * com Access-Control-Allow-Credentials: true.
+      3. Auditar periodicamente portas em escuta no host (ex.: ss -tulpn) e manter regras de firewall com política padrão de negação para tráfego de entrada.
+
+  - id: NET-03
+    categoria: "Superfície de Rede"
+    pergunta: "As dependências de terceiros (bibliotecas, pacotes e imagens base) são versionadas com lockfile e auditadas continuamente contra vulnerabilidades conhecidas (SCA)?"
+    referencia: "OWASP A06:2021 / CWE-1104"
+    severidade_base: alta
+    impacto: alto
+    esforco: medio
+    titulo_achado: "Dependências vulneráveis, desatualizadas ou sem auditoria SCA"
+    descricao_achado: "A aplicação utiliza bibliotecas ou componentes de terceiros com vulnerabilidades conhecidas (CVEs), sem pinagem controlada ou sem verificação automatizada no pipeline."
+    recomendacao: >-
+      1. Inventariar todas as dependências diretas e transitivas em arquivo versionado/lockfile e remover bibliotecas sem uso para reduzir a superfície de ataque.
+      2. Integrar ferramentas de Software Composition Analysis (SCA), como pip-audit, Safety, Trivy ou Dependabot, no pipeline CI para alertar e bloquear CVEs críticos/altos.
+      3. Estabelecer rotina periódica de atualização de segurança para o runtime, framework web e imagens de contêiner base.
+      4. Executar pip-audit localmente ou verificar o job de SCA no GitHub Actions confirmando ausência de vulnerabilidades conhecidas sem mitigação.
+
+  - id: NET-04
+    categoria: "Superfície de Rede"
+    pergunta: "A borda da aplicação impõe limites de tamanho de requisição, timeouts, rate limiting global e executa o processo com usuário sem privilégios (não-root)?"
+    referencia: "OWASP A04:2021 / CWE-770"
+    severidade_base: media
+    impacto: medio
+    esforco: medio
+    titulo_achado: "Ausência de limites de recursos, timeouts ou isolamento do processo da aplicação"
+    descricao_achado: "Requisições muito grandes, conexões lentas ou picos automatizados podem exaurir recursos da aplicação (DoS), e a execução como root amplia danos em caso de comprometimento."
+    recomendacao: >-
+      1. Configurar limites explícitos de tamanho máximo de corpo HTTP e uploads no proxy reverso e na aplicação (ex.: client_max_body_size no Nginx), bem como timeouts de leitura e resposta.
+      2. Aplicar rate limiting global e por rota crítica para conter abuso automatizado e consumo excessivo de CPU, memória ou conexões de banco.
+      3. Executar o serviço web (em host Linux ou contêiner) com usuário dedicado não-root e permissões mínimas no sistema de arquivos.
+      4. Testar o envio de payloads acima do limite definido e verificar o usuário do processo em execução (ps -o user,cmd) garantindo execução não privilegiada.

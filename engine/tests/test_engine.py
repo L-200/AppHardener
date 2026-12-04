@@ -9,13 +9,18 @@ from pathlib import Path
 import pytest
 
 from engine import (
+    PRIORITY_LABELS,
+    PriorityAssessment,
+    assess_priority,
     calculate_priority,
     calculate_priority_score,
     evaluate,
+    get_checklist_stats,
+    get_priority_label,
     load_checklist,
     load_checklist_definitions,
 )
-from engine.loader import CONTRACT_CHECKLIST_FIELDS, VALID_SEVERITIES
+from engine.loader import CONTRACT_CHECKLIST_FIELDS, VALID_EFFORTS, VALID_IMPACTS, VALID_SEVERITIES
 from engine.scoring import MAX_DESCRIPTION_LENGTH
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -49,12 +54,42 @@ EXPECTED_FINDING_FIELDS = {
 class TestLoadChecklist:
     """Validações do checklist YAML e da função load_checklist()."""
 
-    def test_minimum_items_and_categories_phase1(self) -> None:
+    def test_complete_checklist_phase3_range_categories_and_owasp_top10(self) -> None:
         items = load_checklist()
-        assert len(items) >= 20, "Fase 1 exige pelo menos 20 itens no checklist YAML."
+        assert 30 <= len(items) <= 40, (
+            f"Fase 3 exige checklist completo entre 30 e 40 itens (obtido: {len(items)})."
+        )
 
         categories = {item["categoria"] for item in items}
-        assert EXPECTED_CATEGORIES.issubset(categories)
+        assert categories == EXPECTED_CATEGORIES
+
+        # Deve cobrir todas as 10 categorias do OWASP Top 10 (2021)
+        stats = get_checklist_stats()
+        expected_owasp = [f"A{i:02d}:2021" for i in range(1, 11)]
+        assert stats["total_itens"] == len(items)
+        assert stats["owasp_top10_cobertos"] == expected_owasp
+        assert set(stats["por_categoria"].keys()) == EXPECTED_CATEGORIES
+        assert all(count >= 3 for count in stats["por_categoria"].values())
+        # Todas as 4 severidades, 3 esforços e 4 faixas de prioridade (P1..P4) exercitadas
+        assert all(stats["por_severidade"][sev] > 0 for sev in VALID_SEVERITIES)
+        assert all(stats["por_esforco"][esf] > 0 for esf in VALID_EFFORTS)
+        assert all(stats["por_prioridade"][prio] > 0 for prio in PRIORITY_LABELS)
+        assert stats["quick_wins"] > 0
+
+        definitions = load_checklist_definitions()
+        assert {d.impacto for d in definitions} == set(VALID_IMPACTS)
+        assert {d.esforco for d in definitions} == set(VALID_EFFORTS)
+
+    def test_phase3_detailed_step_by_step_recommendations(self) -> None:
+        for item in load_checklist():
+            rec = item["recomendacao"]
+            assert rec.startswith("1. "), f"Recomendação de {item['id']} deve iniciar com '1. '."
+            assert " 2. " in rec and " 3. " in rec, (
+                f"Fase 3 exige recomendação detalhada com pelo menos 3 passos numerados em {item['id']}."
+            )
+            assert 150 <= len(rec) <= 2000, (
+                f"Recomendação de {item['id']} fora da faixa esperada (obtido: {len(rec)} chars)."
+            )
 
     def test_contract_fields_and_values(self) -> None:
         items = load_checklist()
@@ -207,6 +242,46 @@ class TestPriorityScoring:
         # Baixa com esforço alto fica em prioridade 4
         assert calculate_priority("baixa", "baixo", "alto") == 4
 
+    def test_final_priority_guardrails_and_audit_assessment(self) -> None:
+        # Guardrail crítico: crítica + impacto médio + esforço alto (score=9) permanece em Prioridade 1
+        critical_high_effort = assess_priority("critica", "medio", "alto")
+        assert isinstance(critical_high_effort, PriorityAssessment)
+        assert critical_high_effort.score == 9
+        assert critical_high_effort.prioridade == 1
+        assert critical_high_effort.rotulo == "Imediata"
+        assert critical_high_effort.quick_win is False
+        assert critical_high_effort.guardrail_aplicado == "severidade_critica_prioridade_imediata"
+        assert "Salvaguarda aplicada" in critical_high_effort.justificativa
+        assert calculate_priority("critica", "medio", "alto") == 1
+
+        # Crítica com baixo impacto + alto esforço (score=8) fica no mínimo em P2
+        critical_low_impact = assess_priority("critica", "baixo", "alto")
+        assert critical_low_impact.score == 8
+        assert critical_low_impact.prioridade == 2
+        assert critical_low_impact.rotulo == "Alta"
+
+        # Severidade baixa nunca sobe acima de P3 mesmo com impacto alto e esforço baixo (score=6)
+        low_high_impact = assess_priority("baixa", "alto", "baixo")
+        assert low_high_impact.score == 6
+        assert low_high_impact.prioridade == 3
+        assert low_high_impact.quick_win is True
+
+        # Quick win de alta severidade + alto impacto sobe para P1
+        high_quick_win = assess_priority("alta", "alto", "baixo")
+        assert high_quick_win.score == 10
+        assert high_quick_win.prioridade == 1
+        assert high_quick_win.quick_win is True
+        assert high_quick_win.guardrail_aplicado is None
+        assert "quick win" in high_quick_win.justificativa
+
+        # Rótulos de prioridade 1..4
+        for prio, label in PRIORITY_LABELS.items():
+            assert get_priority_label(prio) == label
+        with pytest.raises(ValueError, match="Prioridade inválida"):
+            get_priority_label(5)
+        with pytest.raises(ValueError, match="Prioridade inválida"):
+            get_priority_label(True)  # type: ignore[arg-type]
+
     def test_invalid_scoring_inputs_raise_value_error(self) -> None:
         with pytest.raises(ValueError, match="Severidade inválida"):
             calculate_priority("desconhecida", "alto", "baixo")
@@ -214,6 +289,8 @@ class TestPriorityScoring:
             calculate_priority("alta", "gigante", "baixo")
         with pytest.raises(ValueError, match="Esforço inválido"):
             calculate_priority("alta", "alto", "infinito")
+        with pytest.raises(ValueError, match="Severidade inválida"):
+            calculate_priority(123, "alto", "baixo")  # type: ignore[arg-type]
 
 
 class TestEvaluate:
@@ -384,6 +461,50 @@ class TestEvaluate:
         ]
         findings = evaluate(answers)
         assert [f["app_id"] for f in findings] == [2, 5, None]
+
+    def test_tiebreaker_prefers_scanner_origin_and_quick_wins(self, tmp_path: Path) -> None:
+        # 1. Mesmo score/severidade/prioridade: origem 'scanner' vem antes de 'manual'
+        #    HDR-01 e HDR-03 têm ambos (media, medio, baixo -> score 7, P2)
+        answers = [
+            {"app_id": 1, "item_id": "HDR-01", "resposta": "falha", "origem": "manual"},
+            {"app_id": 1, "item_id": "HDR-03", "resposta": "falha", "origem": "scanner"},
+        ]
+        findings = evaluate(answers)
+        assert [f["item_id"] for f in findings] == ["HDR-03", "HDR-01"]
+
+        # 2. Mesmo score/severidade/prioridade/origem: menor esforço (quick win) vem antes
+        #    Ex.: media/medio/baixo (score 7) vs media/alto/medio (score 7)
+        tie_yaml = tmp_path / "tie_effort.yaml"
+        tie_yaml.write_text(
+            """
+items:
+  - id: TIE-01
+    categoria: "Autenticação"
+    pergunta: "Controle A com esforço médio e impacto alto?"
+    referencia: "OWASP A07:2021 / CWE-521"
+    severidade_base: media
+    impacto: alto
+    esforco: medio
+    recomendacao: "1. Passo um. 2. Passo dois. 3. Passo três."
+  - id: TIE-02
+    categoria: "Headers de Segurança"
+    pergunta: "Controle B quick win com esforço baixo e impacto médio?"
+    referencia: "OWASP A05:2021 / CWE-693"
+    severidade_base: media
+    impacto: medio
+    esforco: baixo
+    recomendacao: "1. Passo um. 2. Passo dois. 3. Passo três."
+""",
+            encoding="utf-8",
+        )
+        tie_findings = evaluate(
+            [
+                {"app_id": 1, "item_id": "TIE-01", "resposta": "falha", "origem": "manual"},
+                {"app_id": 1, "item_id": "TIE-02", "resposta": "falha", "origem": "manual"},
+            ],
+            checklist_path=tie_yaml,
+        )
+        assert [f["item_id"] for f in tie_findings] == ["TIE-02", "TIE-01"]
 
     def test_invalid_inputs_raise_value_error(self) -> None:
         with pytest.raises(ValueError, match="lista"):
