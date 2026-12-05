@@ -145,36 +145,25 @@ def list_findings(
     item_id: str | None = None,
     categoria: str | None = None,
 ) -> list[FindingOut]:
-    query = """
-        SELECT id, app_id, item_id, titulo, descricao, severidade, prioridade, status, recomendacao
-        FROM findings
-        WHERE app_id = ?
-    """
-    params: list[object] = [app_id]
-
-    if severidade is not None:
-        query += " AND severidade = ?"
-        params.append(severidade)
-    if status is not None:
-        query += " AND status = ?"
-        params.append(status)
-    if item_id is not None:
-        query += " AND item_id = ?"
-        params.append(item_id)
+    matching_item_ids: set[str] | None = None
     if categoria is not None:
         target_category = categoria.strip().lower()
-        matching_item_ids = [
+        matching_item_ids = {
             cid
             for cid, cat in _load_item_categories().items()
             if cat.strip().lower() == target_category
-        ]
+        }
         if not matching_item_ids:
             return []
-        placeholders = ", ".join("?" for _ in matching_item_ids)
-        query += f" AND item_id IN ({placeholders})"
-        params.extend(matching_item_ids)
 
-    query += """
+    cursor = conn.execute(
+        """
+        SELECT id, app_id, item_id, titulo, descricao, severidade, prioridade, status, recomendacao
+        FROM findings
+        WHERE app_id = ?
+          AND (? IS NULL OR severidade = ?)
+          AND (? IS NULL OR status = ?)
+          AND (? IS NULL OR item_id = ?)
         ORDER BY
             prioridade ASC,
             CASE severidade
@@ -185,9 +174,13 @@ def list_findings(
                 ELSE 4
             END ASC,
             id ASC;
-    """
-    cursor = conn.execute(query, tuple(params))
-    return [_row_to_finding(row) for row in cursor.fetchall()]
+        """,
+        (app_id, severidade, severidade, status, status, item_id, item_id),
+    )
+    findings = [_row_to_finding(row) for row in cursor.fetchall()]
+    if matching_item_ids is not None:
+        return [finding for finding in findings if finding.item_id in matching_item_ids]
+    return findings
 
 def get_finding(
     conn: sqlite3.Connection, app_id: int, finding_id: int

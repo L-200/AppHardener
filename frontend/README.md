@@ -25,7 +25,7 @@ frontend/
 - `#/apps/{id}/findings`: lista de achados com indicadores de status, filtros combinados (severidade, status, categoria e busca textual leve + `Limpar filtros`), recomendação passo a passo de 3–4 etapas (`<ol class="rec-list">`), histórico de alterações de status, atualização de status e registro de achado manual.
 - `#/apps/{id}/report`: relatório consolidado (metadados, resumo executivo, tabela por categoria e achados priorizados) com folha `@media print` otimizada para impressão ou salvamento em PDF pelo navegador.
 
-## Fechamento da Fase 3 (M2)
+## Fechamento da Fase 3 (M3)
 
 - **Checklist completo (39 itens / 9 categorias)**: o painel, os filtros e os gráficos SVG consomem dinamicamente as 9 categorias e 39 controles de P2 (incluindo rótulos longos como `"Credenciais e Segredos"` e `"Exposição de Endpoints"`).
 - **Evolução de hardening**: ao atualizar o status de achados para `corrigido` (ou reabrir para `aberto`), a tela `#/apps/{id}/dashboard` reflete imediatamente o novo `percentual_atendido` e os totais por categoria sem cache obsoleto (`cache: 'no-store'`).
