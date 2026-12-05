@@ -41,12 +41,59 @@ def vulnerable_local_target() -> Iterator[str]:
 
     class VulnerableHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("X-Powered-By", "DemoApp/1.0")
-            self.send_header("Set-Cookie", "demo_session=weak; Path=/")
+            path = self.path.split("?", 1)[0]
+            if path == "/":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("X-Powered-By", "DemoApp/1.0")
+                self.send_header("Set-Cookie", "demo_session=weak; Path=/")
+                self.end_headers()
+                self.wfile.write(b"<html><body>Alvo Local</body></html>")
+                return
+
+            if path == "/.git/HEAD":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b"ref: refs/heads/main\n")
+                return
+
+            if path == "/.env":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(
+                    b"APP_NAME=FrontendDemo\nAPP_ENV=demo-vulnerable\nAPP_DEBUG=true\n"
+                )
+                return
+
+            if path == "/admin":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(
+                    b"<html><body><h1>Painel Administrativo</h1>"
+                    b"<p>Gerenciar usuarios</p></body></html>"
+                )
+                return
+
+            if path == "/docs":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(
+                    b"<html><body><div id='swagger-ui'>Swagger UI</div></body></html>"
+                )
+                return
+
+            self.send_response(404)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.end_headers()
-            self.wfile.write(b"<html><body>Alvo Local</body></html>")
+            self.wfile.write(
+                b'Traceback (most recent call last):\n'
+                b'  File "demo.py", line 12, in dispatch\n'
+                b'sqlite3.OperationalError: simulated debug error\n'
+            )
 
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return
@@ -222,16 +269,31 @@ def test_frontend_m2_end_to_end_api_flow(
     assert edited.status_code == 200
     assert edited.json()["nome"] == "Portal Integrado P3 (Atualizado)"
 
-    # 3. Carregamento do checklist real (25 itens do engine/) e respostas iniciais vazias
+    # 3. Carregamento do checklist real (39 itens do engine/) e respostas iniciais vazias
     checklist = client.get("/api/checklist").json()
-    assert len(checklist) >= 25
+    assert len(checklist) == 39
     assert client.get(f"/api/apps/{app_id}/answers").json() == []
 
     # 4. Execução do scanner passivo (persist=false) e envio apenas dos itens preenchidos
     scan_resp = client.post(f"/api/apps/{app_id}/scan")
     assert scan_resp.status_code == 200
     scanned_answers = scan_resp.json()
-    assert len(scanned_answers) == 8
+    assert len(scanned_answers) == 11
+    scanned_by_id = {item["item_id"]: item for item in scanned_answers}
+    for expected_id in (
+        "HDR-01",
+        "HDR-02",
+        "HDR-03",
+        "HDR-04",
+        "HDR-05",
+        "AUTH-03",
+        "NET-01",
+        "DATA-01",
+        "EXP-01",
+        "EXP-02",
+        "ERR-01",
+    ):
+        assert scanned_by_id[expected_id]["resposta"] == "falha"
 
     # Adiciona uma resposta manual 'ok' e uma 'nao_se_aplica', sem enviar os demais intocados
     submitted_payload = [
@@ -256,7 +318,7 @@ def test_frontend_m2_end_to_end_api_flow(
 
     # 5. Listagem de achados, atualização de status, histórico e achado manual
     findings = client.get(f"/api/apps/{app_id}/findings").json()
-    assert len(findings) == 8
+    assert len(findings) == 11
     first_finding = findings[0]
 
     patch_resp = client.patch(
@@ -284,13 +346,13 @@ def test_frontend_m2_end_to_end_api_flow(
     assert manual_resp.status_code == 201
     assert manual_resp.json()["item_id"] is None
 
-    # 6. Painel e relatório: total_itens_avaliados deve considerar apenas os 9 avaliados
-    #    (8 do scanner + AUTH-01 ok; ERR-02 nao_se_aplica excluído; 15 intocados não enviados)
+    # 6. Painel e relatório: total_itens_avaliados deve considerar apenas os 12 avaliados
+    #    (11 do scanner + AUTH-01 ok; ERR-02 nao_se_aplica excluído; 26 intocados não enviados)
     summary = client.get(f"/api/apps/{app_id}/summary").json()
-    assert summary["total_itens_avaliados"] == 9
-    assert summary["total_achados"] == 9
+    assert summary["total_itens_avaliados"] == 12
+    assert summary["total_achados"] == 12
     assert summary["por_status"]["em_correcao"] == 1
-    assert summary["percentual_atendido"] == 11.1
+    assert summary["percentual_atendido"] == 8.3
 
     # 7. Remoção de aplicação pela tela inicial
     delete_resp = client.delete(f"/api/apps/{app_id}")
