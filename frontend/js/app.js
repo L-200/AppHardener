@@ -1,4 +1,4 @@
-// Telas do AppHardener (Módulo P3 - Fase 2: Integração fim a fim).
+// Telas do AppHardener (Módulo P3 - Fase 3).
 //
 // Princípios de segurança aplicados no frontend:
 // - Todo dado externo entra via textContent/createTextNode (nunca innerHTML).
@@ -142,6 +142,13 @@ function formatDateTime(isoString) {
   });
 }
 
+function normalizeSearchText(value) {
+  return String(value || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
 function splitDescriptionAndEvidence(description) {
   const text = String(description || '').trim();
   if (!text) return { summary: '', evidence: '' };
@@ -155,7 +162,9 @@ function splitDescriptionAndEvidence(description) {
 }
 
 function parseNumberedSteps(text) {
-  const clean = String(text || '').trim();
+  const clean = String(text || '')
+    .trim()
+    .replace(/\s+/g, ' ');
   if (!clean.startsWith('1. ')) return null;
 
   const steps = [];
@@ -836,6 +845,13 @@ async function viewChecklist(app, routeToken) {
     return sectionEl;
   });
 
+  const checklistFilterCount = el('p', { class: 'muted small' });
+  const emptyChecklistCard = el(
+    'section',
+    { class: 'card hidden' },
+    el('p', { class: 'muted' }, 'Nenhum item do checklist encontrado com os filtros selecionados.')
+  );
+
   const categoryFilterSelect = createSelect(
     ['', ...categoryNames],
     {
@@ -844,13 +860,87 @@ async function viewChecklist(app, routeToken) {
     },
     '',
     'Filtrar categoria do checklist',
-    () => {
-      const selected = categoryFilterSelect.value;
-      for (const [cat, sectionEl] of Object.entries(categorySections)) {
-        sectionEl.classList.toggle('hidden', Boolean(selected && selected !== cat));
-      }
-    }
+    () => applyChecklistFilters()
   );
+
+  const answerFilterSelect = createSelect(
+    ['', ...Object.keys(ANSWER_LABELS)],
+    { '': 'Todas as respostas', ...ANSWER_LABELS },
+    '',
+    'Filtrar resposta do checklist',
+    () => applyChecklistFilters()
+  );
+
+  const severityFilterSelect = createSelect(
+    ['', ...SEVERITY_ORDER],
+    { '': 'Todas as severidades', ...SEVERITY_LABELS },
+    '',
+    'Filtrar severidade do checklist',
+    () => applyChecklistFilters()
+  );
+
+  const searchInput = el('input', {
+    type: 'search',
+    placeholder: 'Buscar por ID, pergunta, referência ou categoria…',
+    'aria-label': 'Buscar no checklist',
+    oninput: () => applyChecklistFilters(),
+  });
+
+  const clearChecklistFiltersBtn = el(
+    'button',
+    {
+      class: 'btn ghost sm',
+      type: 'button',
+      hidden: true,
+      onclick: () => resetChecklistFilters(),
+    },
+    'Limpar filtros'
+  );
+
+  function applyChecklistFilters() {
+    const catVal = categoryFilterSelect.value;
+    const ansVal = answerFilterSelect.value;
+    const sevVal = severityFilterSelect.value;
+    const query = normalizeSearchText(searchInput.value.trim());
+    const hasFilters = Boolean(catVal || ansVal || sevVal || query);
+    clearChecklistFiltersBtn.hidden = !hasFilters;
+
+    let totalVisible = 0;
+    for (const [category, categoryItems] of Object.entries(groupedItems)) {
+      let visibleInCat = 0;
+      for (const item of categoryItems) {
+        const matchesCat = !catVal || item.categoria === catVal;
+        const matchesAns = !ansVal || answerSelects[item.id]?.value === ansVal;
+        const matchesSev = !sevVal || item.severidade_base === sevVal;
+        const matchesQuery =
+          !query ||
+          normalizeSearchText(
+            [item.id, item.pergunta, item.referencia, item.categoria].filter(Boolean).join(' ')
+          ).includes(query);
+
+        const visible = matchesCat && matchesAns && matchesSev && matchesQuery;
+        rowNodes[item.id]?.classList.toggle('hidden', !visible);
+        if (visible) {
+          visibleInCat += 1;
+          totalVisible += 1;
+        }
+      }
+      categorySections[category]?.classList.toggle('hidden', visibleInCat === 0);
+    }
+
+    checklistFilterCount.textContent = hasFilters
+      ? `Exibindo ${totalVisible} de ${items.length} item(ns).`
+      : '';
+    emptyChecklistCard.classList.toggle('hidden', totalVisible > 0);
+  }
+
+  function resetChecklistFilters() {
+    categoryFilterSelect.value = '';
+    answerFilterSelect.value = '';
+    severityFilterSelect.value = '';
+    searchInput.value = '';
+    applyChecklistFilters();
+  }
 
   const scanBtn = el('button', { class: 'btn ghost', type: 'button' }, 'Rodar verificação passiva');
   const saveTopBtn = el('button', { class: 'btn', type: 'button' }, 'Salvar e gerar achados');
@@ -887,10 +977,7 @@ async function viewChecklist(app, routeToken) {
       }
 
       hasUnsavedChanges = true;
-      categoryFilterSelect.value = '';
-      for (const sectionEl of Object.values(categorySections)) {
-        sectionEl.classList.remove('hidden');
-      }
+      resetChecklistFilters();
       updateProgressCounter();
       setFeedback(
         `Verificação passiva concluída: ${updatedCount} item(ns) analisado(s) ` +
@@ -967,11 +1054,21 @@ async function viewChecklist(app, routeToken) {
     el(
       'div',
       { class: 'checklist-bar' },
-      el('div', { class: 'checklist-progress' }, progressText, dirtyBadge),
-      el('label', { class: 'checklist-cat-filter' }, 'Categoria:', categoryFilterSelect)
+      el('div', { class: 'checklist-progress' }, progressText, dirtyBadge)
     ),
+    el(
+      'div',
+      { class: 'filters checklist-filters' },
+      el('label', {}, 'Categoria', categoryFilterSelect),
+      el('label', {}, 'Resposta', answerFilterSelect),
+      el('label', {}, 'Severidade', severityFilterSelect),
+      el('label', { class: 'filter-search' }, 'Buscar', searchInput),
+      clearChecklistFiltersBtn
+    ),
+    checklistFilterCount,
     feedbackBox,
     sections,
+    emptyChecklistCard,
     el('div', { class: 'actions actions-end' }, saveBottomBtn)
   );
 }
@@ -1019,15 +1116,23 @@ async function viewFindings(app, routeToken) {
   const severityFilter = createFilterControl('Severidade', 'Todas', SEVERITY_ORDER, SEVERITY_LABELS);
   const statusFilter = createFilterControl('Status', 'Todos', STATUS_ORDER, STATUS_LABELS);
   const categoryFilter = createFilterControl('Categoria', 'Todas', [...categories, 'Manual'], {});
+  const searchInput = el('input', {
+    type: 'search',
+    placeholder: 'Buscar por título, ID, descrição, categoria ou recomendação…',
+    'aria-label': 'Buscar achados',
+    oninput: () => drawTable(),
+  });
   const clearFiltersBtn = el(
     'button',
     {
       class: 'btn ghost sm',
       type: 'button',
+      hidden: true,
       onclick: () => {
         severityFilter.select.value = '';
         statusFilter.select.value = '';
         categoryFilter.select.value = '';
+        searchInput.value = '';
         drawTable();
       },
     },
@@ -1123,8 +1228,12 @@ async function viewFindings(app, routeToken) {
   }
 
   function drawTable() {
+    const query = normalizeSearchText(searchInput.value.trim());
     const hasFilters = Boolean(
-      severityFilter.select.value || statusFilter.select.value || categoryFilter.select.value
+      severityFilter.select.value ||
+        statusFilter.select.value ||
+        categoryFilter.select.value ||
+        query
     );
     clearFiltersBtn.hidden = !hasFilters;
 
@@ -1132,10 +1241,22 @@ async function viewFindings(app, routeToken) {
       .filter(finding => {
         const item = finding.item_id ? itemById[finding.item_id] : null;
         const category = item ? item.categoria : 'Manual';
+        const searchable = normalizeSearchText(
+          [
+            finding.titulo,
+            finding.item_id || 'Manual',
+            finding.descricao,
+            category,
+            finding.recomendacao,
+          ]
+            .filter(Boolean)
+            .join(' ')
+        );
         return (
           (!severityFilter.select.value || finding.severidade === severityFilter.select.value) &&
           (!statusFilter.select.value || finding.status === statusFilter.select.value) &&
-          (!categoryFilter.select.value || category === categoryFilter.select.value)
+          (!categoryFilter.select.value || category === categoryFilter.select.value) &&
+          (!query || searchable.includes(query))
         );
       })
       .sort(compareFindings);
@@ -1331,6 +1452,7 @@ async function viewFindings(app, routeToken) {
       severityFilter.wrapper,
       statusFilter.wrapper,
       categoryFilter.wrapper,
+      el('label', { class: 'filter-search' }, 'Buscar', searchInput),
       clearFiltersBtn
     ),
     filterCountLabel,
@@ -1358,8 +1480,9 @@ async function viewDashboard(app, routeToken) {
   const evaluatedItems = Number(summary.total_itens_avaliados ?? 0);
   const totalChecklist = checklistItems.length;
 
+  const hasCategoryData = Object.keys(summary.por_categoria || {}).length > 0;
   const emptyOnboarding =
-    evaluatedItems === 0 && totalFindings === 0
+    evaluatedItems === 0 && totalFindings === 0 && !hasCategoryData
       ? el(
           'section',
           { class: 'info-banner' },
