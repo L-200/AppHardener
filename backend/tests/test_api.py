@@ -1,4 +1,4 @@
-"""Testes de integração da API AppHardener (P1 - Fase 1 e Fase 2)."""
+"""Testes de integração da API AppHardener (P1 - Fases 1, 2 e 3)."""
 
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,11 +8,23 @@ import threading
 
 import httpx
 import pytest
+from fastapi import HTTPException, Response
 from fastapi.testclient import TestClient
+import uvicorn
 
-from backend.config import CONTRACTS_DIR
-from backend.main import app
+from backend.config import (
+    CONTRACTS_DIR,
+    MAX_ANSWERS_BATCH,
+    get_host,
+    get_port,
+    is_docs_enabled,
+    validate_host,
+    validate_port,
+)
+from backend.main import app, create_app
 from backend.routers import scan as scan_router
+from backend.routers.apps import save_app_answers
+from backend.schemas import AnswerIn
 from engine import load_checklist
 from scanner import ScannerRequestError
 
@@ -89,6 +101,13 @@ def test_health_and_security_headers(client: TestClient) -> None:
     assert response.headers["Content-Security-Policy"] == "default-src 'self'"
     assert response.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
     assert response.headers["Cache-Control"] == "no-store"
+    assert (
+        response.headers["Permissions-Policy"]
+        == "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+    )
+    lower_headers = {k.lower() for k in response.headers}
+    assert "server" not in lower_headers
+    assert "x-powered-by" not in lower_headers
 
 
 def test_frontend_static_serving_and_security_headers(client: TestClient) -> None:
@@ -628,14 +647,64 @@ def test_contracts_compatibility_end_to_end(client: TestClient) -> None:
         assert finding["app_id"] == app_id
         assert finding["status"] == "aberto"
 
-    # 3. Atualizar status dos achados para reproduzir o cenário de contracts/findings.json
+    # 3. Antes de corrigir achados, resumo reflete 25.0% (1 ok de 4 avaliados)
+    sum_before_resp = client.get(f"/api/apps/{app_id}/summary")
+    assert sum_before_resp.status_code == 200
+    sum_before = sum_before_resp.json()
+    assert sum_before["percentual_atendido"] == 25.0
+    assert sum_before["por_categoria"]["Headers de Segurança"] == {
+        "ok": 0,
+        "falha": 2,
+        "nao_se_aplica": 0,
+        "nao_verificado": 0,
+    }
+
+    # 4. Atualizar status dos achados para reproduzir o cenário de contracts/findings.json
     client.patch(f"/api/apps/{app_id}/findings/2", json={"status": "em_correcao"})
     client.patch(f"/api/apps/{app_id}/findings/3", json={"status": "corrigido"})
 
-    # 4. Consultar resumo consolidado e comparar exatamente com contracts/summary.json
+    # 5. Consultar resumo consolidado: mantém esquema exato de contracts/summary.json
+    # e reflete o avanço para 50.0% ao marcar HDR-02 como 'corrigido'
     sum_resp = client.get(f"/api/apps/{app_id}/summary")
     assert sum_resp.status_code == 200
-    assert sum_resp.json() == summary_fixture
+    sum_after = sum_resp.json()
+    assert set(sum_after.keys()) == set(summary_fixture.keys())
+    assert sum_after["app_id"] == summary_fixture["app_id"]
+    assert sum_after["total_itens_avaliados"] == summary_fixture["total_itens_avaliados"] == 4
+    assert sum_after["total_achados"] == summary_fixture["total_achados"] == 3
+    assert set(sum_after["por_severidade"].keys()) == set(
+        summary_fixture["por_severidade"].keys()
+    )
+    assert sum_after["por_severidade"] == summary_fixture["por_severidade"]
+    assert sum_after["por_status"] == summary_fixture["por_status"]
+    assert set(sum_after["por_categoria"].keys()) == set(
+        summary_fixture["por_categoria"].keys()
+    )
+    for cat_counts in sum_after["por_categoria"].values():
+        assert set(cat_counts.keys()) == {
+            "ok",
+            "falha",
+            "nao_se_aplica",
+            "nao_verificado",
+        }
+    assert sum_after["percentual_atendido"] == 50.0
+    assert sum_after["por_categoria"]["Headers de Segurança"] == {
+        "ok": 1,
+        "falha": 1,
+        "nao_se_aplica": 0,
+        "nao_verificado": 0,
+    }
+
+    # 6. Reabrir HDR-02 reduz novamente o percentual para 25.0%
+    client.patch(f"/api/apps/{app_id}/findings/3", json={"status": "aberto"})
+    sum_reopened = client.get(f"/api/apps/{app_id}/summary").json()
+    assert sum_reopened["percentual_atendido"] == 25.0
+    assert sum_reopened["por_categoria"]["Headers de Segurança"] == {
+        "ok": 0,
+        "falha": 2,
+        "nao_se_aplica": 0,
+        "nao_verificado": 0,
+    }
 
 
 def test_sql_injection_payload_is_stored_safely(client: TestClient) -> None:
@@ -650,3 +719,318 @@ def test_sql_injection_payload_is_stored_safely(client: TestClient) -> None:
     apps_list = client.get("/api/apps").json()
     assert len(apps_list) == 1
     assert apps_list[0]["nome"] == malicious_name
+
+
+def test_summary_syncs_with_finding_status_and_edge_cases(client: TestClient) -> None:
+    app_id = client.post(
+        "/api/apps",
+        json={"nome": "Resumo Dinâmico", "url": "http://127.0.0.1:8085"},
+    ).json()["id"]
+
+    # 4 respostas: AUTH-01 (ok), SEC-01 (falha), HDR-01 (falha), ERR-02 (nao_se_aplica), NET-02 (nao_verificado)
+    # Avaliados = 4 (nao_se_aplica excluído, nao_verificado incluído)
+    ans_resp = client.put(
+        f"/api/apps/{app_id}/answers",
+        json=[
+            {"item_id": "AUTH-01", "resposta": "ok", "origem": "manual"},
+            {
+                "item_id": "SEC-01",
+                "resposta": "falha",
+                "origem": "manual",
+                "evidencia": "Chave fixa em settings.py",
+            },
+            {
+                "item_id": "HDR-01",
+                "resposta": "falha",
+                "origem": "scanner",
+                "evidencia": "CSP ausente",
+            },
+            {"item_id": "ERR-02", "resposta": "nao_se_aplica", "origem": "manual"},
+            {"item_id": "NET-02", "resposta": "nao_verificado", "origem": "manual"},
+        ],
+    )
+    assert ans_resp.status_code == 200
+
+    # Achado manual adicional em SEC-01 (múltiplos achados para o mesmo item_id)
+    manual_sec = client.post(
+        f"/api/apps/{app_id}/findings",
+        json={
+            "item_id": "SEC-01",
+            "titulo": "Token de API exposto em arquivo auxiliar",
+            "descricao": "Segundo achado no mesmo item.",
+            "severidade": "alta",
+            "recomendacao": "Remover token do repositório.",
+        },
+    ).json()
+
+    # Achado manual sem item_id (não deve inflar total_itens_avaliados nem por_categoria)
+    manual_none = client.post(
+        f"/api/apps/{app_id}/findings",
+        json={
+            "titulo": "Observação manual sem item_id",
+            "descricao": "Achado avulso.",
+            "severidade": "baixa",
+            "recomendacao": "Avaliar manualmente.",
+        },
+    ).json()
+
+    summary = client.get(f"/api/apps/{app_id}/summary").json()
+    assert summary["total_itens_avaliados"] == 4
+    assert summary["total_achados"] == 4
+    assert summary["percentual_atendido"] == 25.0
+    assert summary["por_categoria"]["Mensagens de Erro"]["nao_se_aplica"] == 1
+    assert summary["por_categoria"]["Superfície de Rede"]["nao_verificado"] == 1
+    assert summary["por_categoria"]["Credenciais e Segredos"]["falha"] == 1
+    assert summary["por_categoria"]["Headers de Segurança"]["falha"] == 1
+
+    findings = client.get(f"/api/apps/{app_id}/findings").json()
+    hdr01_id = next(f["id"] for f in findings if f["item_id"] == "HDR-01")
+    sec_auto_id = next(
+        f["id"]
+        for f in findings
+        if f["item_id"] == "SEC-01" and f["id"] != manual_sec["id"]
+    )
+
+    # Corrigir HDR-01 -> 50.0% (2/4)
+    client.patch(f"/api/apps/{app_id}/findings/{hdr01_id}", json={"status": "corrigido"})
+    s2 = client.get(f"/api/apps/{app_id}/summary").json()
+    assert s2["percentual_atendido"] == 50.0
+    assert s2["por_categoria"]["Headers de Segurança"]["ok"] == 1
+    assert s2["por_categoria"]["Headers de Segurança"]["falha"] == 0
+
+    # Corrigir apenas 1 dos 2 achados de SEC-01 -> item continua como 'falha' (50.0%)
+    client.patch(f"/api/apps/{app_id}/findings/{sec_auto_id}", json={"status": "corrigido"})
+    s3 = client.get(f"/api/apps/{app_id}/summary").json()
+    assert s3["percentual_atendido"] == 50.0
+    assert s3["por_categoria"]["Credenciais e Segredos"]["falha"] == 1
+
+    # Corrigir o 2º achado de SEC-01 -> item passa para 'ok' (75.0%, 3/4)
+    client.patch(
+        f"/api/apps/{app_id}/findings/{manual_sec['id']}",
+        json={"status": "corrigido"},
+    )
+    s4 = client.get(f"/api/apps/{app_id}/summary").json()
+    assert s4["percentual_atendido"] == 75.0
+    assert s4["por_categoria"]["Credenciais e Segredos"]["ok"] == 1
+
+    # Reabrir HDR-01 para 'aberto' e depois 'em_correcao' -> cai para 50.0%
+    client.patch(f"/api/apps/{app_id}/findings/{hdr01_id}", json={"status": "aberto"})
+    s5 = client.get(f"/api/apps/{app_id}/summary").json()
+    assert s5["percentual_atendido"] == 50.0
+    assert s5["por_categoria"]["Headers de Segurança"]["falha"] == 1
+
+    client.patch(f"/api/apps/{app_id}/findings/{hdr01_id}", json={"status": "em_correcao"})
+    s6 = client.get(f"/api/apps/{app_id}/summary").json()
+    assert s6["percentual_atendido"] == 50.0
+
+    # Achado manual vinculado a item respondido como 'ok' (AUTH-01) rebaixa item para 'falha' até ser corrigido
+    auth_finding = client.post(
+        f"/api/apps/{app_id}/findings",
+        json={
+            "item_id": "AUTH-01",
+            "titulo": "Falha superveniente em AUTH-01",
+            "descricao": "Detectada falha após avaliação inicial.",
+            "severidade": "alta",
+            "recomendacao": "Corrigir hash de senha.",
+        },
+    ).json()
+    s7 = client.get(f"/api/apps/{app_id}/summary").json()
+    assert s7["percentual_atendido"] == 25.0
+    assert s7["por_categoria"]["Autenticação"]["falha"] == 1
+
+    client.patch(
+        f"/api/apps/{app_id}/findings/{auth_finding['id']}",
+        json={"status": "corrigido"},
+    )
+    client.patch(f"/api/apps/{app_id}/findings/{hdr01_id}", json={"status": "corrigido"})
+    s8 = client.get(f"/api/apps/{app_id}/summary").json()
+    assert s8["percentual_atendido"] == 75.0
+
+    # Histórico de HDR-01 preservado e answers originais não mutadas
+    hdr_hist = client.get(f"/api/apps/{app_id}/findings/{hdr01_id}/history").json()
+    assert [h["status_novo"] for h in hdr_hist] == [
+        "aberto",
+        "corrigido",
+        "aberto",
+        "em_correcao",
+        "corrigido",
+    ]
+    # Reenviar resposta idêntica de falha não reabre HDR-01
+    client.put(
+        f"/api/apps/{app_id}/answers",
+        json=[
+            {
+                "item_id": "HDR-01",
+                "resposta": "falha",
+                "origem": "scanner",
+                "evidencia": "CSP ausente",
+            }
+        ],
+    )
+    assert (
+        client.get(f"/api/apps/{app_id}/findings/{hdr01_id}").json()["status"]
+        == "corrigido"
+    )
+    assert client.get(f"/api/apps/{app_id}/summary").json()["percentual_atendido"] == 75.0
+    # Achado manual sem item_id permanece contabilizado apenas em total_achados
+    assert client.get(f"/api/apps/{app_id}/findings/{manual_none['id']}").status_code == 200
+
+
+def test_docs_endpoints_disabled_by_default_and_toggleable(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        resp = client.get(path)
+        assert resp.status_code == 404
+
+    monkeypatch.setenv("APPHARDENER_DB_PATH", str(tmp_path / "docs_enabled.db"))
+    monkeypatch.setenv("APPHARDENER_ENABLE_DOCS", "true")
+    assert is_docs_enabled() is True
+
+    docs_app = create_app()
+    with TestClient(docs_app) as docs_client:
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            resp = docs_client.get(path)
+            assert resp.status_code == 200
+            assert (
+                resp.headers["Permissions-Policy"]
+                == "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+            )
+
+
+def test_middleware_strips_server_and_powered_by_headers_and_uvicorn_config() -> None:
+    isolated_app = create_app(enable_docs=False)
+
+    @isolated_app.get("/_test/leaky-headers")
+    def leaky_headers() -> Response:
+        return Response(
+            content="ok",
+            headers={
+                "Server": "uvicorn/0.54.0",
+                "X-Powered-By": "Express",
+                "X-AspNet-Version": "4.0",
+                "X-AspNetMvc-Version": "5.2",
+            },
+        )
+
+    with TestClient(isolated_app) as test_client:
+        resp = test_client.get("/_test/leaky-headers")
+        assert resp.status_code == 200
+        lower_headers = {k.lower() for k in resp.headers}
+        assert "server" not in lower_headers
+        assert "x-powered-by" not in lower_headers
+        assert "x-aspnet-version" not in lower_headers
+        assert "x-aspnetmvc-version" not in lower_headers
+        assert resp.headers["X-Content-Type-Options"] == "nosniff"
+        assert (
+            resp.headers["Permissions-Policy"]
+            == "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        )
+
+    cfg = uvicorn.Config(isolated_app, host="127.0.0.1", port=8000, server_header=False)
+    cfg.load()
+    assert b"server" not in dict(cfg.encoded_headers)
+
+
+def test_global_exception_handler_returns_safe_500_with_security_headers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APPHARDENER_DB_PATH", str(tmp_path / "err_handler.db"))
+    isolated_app = create_app(enable_docs=False)
+
+    @isolated_app.get("/_test/boom")
+    def boom() -> dict[str, str]:
+        raise RuntimeError(
+            "sqlite3.OperationalError: /abs/secret/apphardener.db SELECT * FROM applications"
+        )
+
+    with TestClient(isolated_app, raise_server_exceptions=False) as test_client:
+        resp = test_client.get("/_test/boom")
+        assert resp.status_code == 500
+        assert resp.json() == {"detail": "Erro interno do servidor."}
+        for leaked in ("Traceback", "RuntimeError", "sqlite3", "SELECT", "/abs/secret"):
+            assert leaked not in resp.text
+        assert resp.headers["X-Content-Type-Options"] == "nosniff"
+        assert resp.headers["X-Frame-Options"] == "DENY"
+        assert resp.headers["Content-Security-Policy"] == "default-src 'self'"
+        assert resp.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+        assert resp.headers["Cache-Control"] == "no-store"
+        assert (
+            resp.headers["Permissions-Policy"]
+            == "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        )
+        lower_headers = {k.lower() for k in resp.headers}
+        assert "server" not in lower_headers
+        assert "x-powered-by" not in lower_headers
+
+
+def test_answers_batch_limit_enforced(client: TestClient) -> None:
+    app_id = client.post(
+        "/api/apps",
+        json={"nome": "Limite Lote", "url": "http://127.0.0.1:8090"},
+    ).json()["id"]
+
+    oversized_payload = [
+        {"item_id": f"ITEM-{i:03d}", "resposta": "ok", "origem": "manual"}
+        for i in range(MAX_ANSWERS_BATCH + 1)
+    ]
+    resp = client.put(f"/api/apps/{app_id}/answers", json=oversized_payload)
+    assert resp.status_code == 422
+    assert client.get(f"/api/apps/{app_id}/answers").json() == []
+
+    # Chamada direta à função do router também bloqueia lote acima de MAX_ANSWERS_BATCH
+    direct_payload = [
+        AnswerIn(item_id=f"ITEM-{i:03d}", resposta="ok", origem="manual")
+        for i in range(MAX_ANSWERS_BATCH + 1)
+    ]
+    with pytest.raises(HTTPException) as exc_info:
+        save_app_answers(app_id=app_id, answers=direct_payload, conn=None)  # type: ignore[arg-type]
+    assert exc_info.value.status_code == 422
+
+    # Lote válido com todos os 39 itens do checklist deve funcionar normalmente
+    all_items_payload = [
+        {"item_id": item["id"], "resposta": "ok", "origem": "manual"}
+        for item in load_checklist()
+    ]
+    assert len(all_items_payload) == 39
+    ok_resp = client.put(f"/api/apps/{app_id}/answers", json=all_items_payload)
+    assert ok_resp.status_code == 200
+    assert len(ok_resp.json()) == 39
+
+
+def test_host_and_port_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APPHARDENER_HOST", raising=False)
+    monkeypatch.delenv("APPHARDENER_PORT", raising=False)
+    assert get_host() == "127.0.0.1"
+    assert get_port() == 8000
+
+    for valid_host, expected in (
+        ("127.0.0.1", "127.0.0.1"),
+        (" localhost ", "localhost"),
+        ("LOCALHOST", "localhost"),
+        ("::1", "::1"),
+    ):
+        assert validate_host(valid_host) == expected
+
+    for invalid_host in ("0.0.0.0", "192.168.0.10", "::", "example.com", "", "   "):
+        with pytest.raises(ValueError):
+            validate_host(invalid_host)
+
+    monkeypatch.setenv("APPHARDENER_HOST", "0.0.0.0")
+    with pytest.raises(ValueError):
+        get_host()
+
+    assert validate_port("1") == 1
+    assert validate_port(" 8080 ") == 8080
+    assert validate_port(65535) == 65535
+
+    for invalid_port in ("0", "-1", "65536", "abc", "", True):
+        with pytest.raises(ValueError):
+            validate_port(invalid_port)
+
+    monkeypatch.setenv("APPHARDENER_PORT", "70000")
+    with pytest.raises(ValueError):
+        get_port()

@@ -1,10 +1,12 @@
 """Rotas para cadastro de aplicações, respostas do checklist e resumo consolidado."""
 
 import sqlite3
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
 
 from backend import repositories
+from backend.config import MAX_ANSWERS_BATCH
 from backend.database import get_db
 from backend.schemas import (
     AnswerIn,
@@ -87,10 +89,15 @@ def get_app_answers(
 @router.put("/{app_id}/answers", response_model=list[AnswerOut])
 def save_app_answers(
     app_id: int,
-    answers: list[AnswerIn],
+    answers: Annotated[list[AnswerIn], Body(max_length=MAX_ANSWERS_BATCH)],
     conn: sqlite3.Connection = Depends(get_db),
 ) -> list[AnswerOut]:
     """Salva respostas do checklist e sincroniza achados automaticamente via engine.evaluate()."""
+    if len(answers) > MAX_ANSWERS_BATCH:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Lote excede o limite máximo de {MAX_ANSWERS_BATCH} respostas por requisição.",
+        )
     _require_app(conn, app_id)
     try:
         return repositories.upsert_answers_and_sync_findings(conn, app_id, answers)
