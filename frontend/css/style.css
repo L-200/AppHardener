@@ -484,6 +484,15 @@ select:disabled {
   min-width: 165px;
 }
 
+.filters .filter-search {
+  flex: 1 1 220px;
+  min-width: 210px;
+}
+
+.checklist-filters {
+  margin-top: 4px;
+}
+
 .tablewrap {
   overflow-x: auto;
   background: var(--card);
@@ -522,6 +531,7 @@ th {
   border-left: 3px solid var(--line);
   border-radius: 0 4px 4px 0;
   font-size: 0.86rem;
+  overflow-wrap: anywhere;
 }
 
 .empty-state {
@@ -720,7 +730,7 @@ summary {
 }
 
 .bar-cat {
-  grid-template-columns: 200px 1fr 96px;
+  grid-template-columns: 215px 1fr minmax(108px, auto);
 }
 
 .bar b {
@@ -771,6 +781,12 @@ summary {
   .hero {
     flex-direction: column;
     align-items: start;
+  }
+
+  .filters label,
+  .filters .filter-search {
+    flex: 1 1 100%;
+    min-width: 0;
   }
 
   .bar-cat {
@@ -837,6 +853,10 @@ summary {
 }
 
 @media print {
+  @page {
+    margin: 14mm 12mm;
+  }
+
   .top,
   .apphead,
   .tabs,
@@ -847,6 +867,8 @@ summary {
 
   body {
     background: #fff;
+    color: #000;
+    font-size: 10.5pt;
   }
 
   main {
@@ -854,10 +876,66 @@ summary {
     max-width: none;
   }
 
+  .muted {
+    color: #3d4a54;
+  }
+
   .card {
     border: 0;
     padding: 0;
     margin-bottom: 12px;
+  }
+
+  h2,
+  h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr,
+  .report-meta,
+  .rec-list li {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .report-meta {
+    background: #f6f8fa;
+    border-color: #8b98a3;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .report-table {
+    border-color: #8b98a3;
+  }
+
+  .report-table th,
+  .report-table td {
+    border-color: #8b98a3;
+  }
+
+  .report-table th {
+    color: #14212b;
+    background: #eef2f5;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .finding {
+    border-top-color: #8b98a3;
+    page-break-inside: avoid;
+  }
+
+  .finding-evidence {
+    background: #f5f7f9;
+    border-left-color: #5a6a77;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
   .badge,

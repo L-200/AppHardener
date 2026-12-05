@@ -1,4 +1,4 @@
-// Camada de acesso à API REST do AppHardener (Módulo P3 - Fase 2: Integração).
+// Camada de acesso à API REST do AppHardener (Módulo P3 - Fase 3).
 //
 // Quando servido pelo FastAPI em http://127.0.0.1:8000 (mesma origem),
 // API_BASE_URL permanece vazio (''). Para apontar para outra origem local,
@@ -71,7 +71,7 @@ async function apiRequest(method, path, body) {
   if (location.protocol === 'file:' && !API_BASE_URL) {
     throw new ApiError(
       'Esta interface deve ser acessada pela API local do AppHardener. ' +
-        'Execute "uvicorn backend.main:app --host 127.0.0.1 --port 8000" e abra http://127.0.0.1:8000.',
+        'Execute "uvicorn backend.main:app --host 127.0.0.1 --port 8000 --no-server-header" (ou "python -m backend.main") e abra http://127.0.0.1:8000.',
       0,
       path
     );
