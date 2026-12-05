@@ -9,6 +9,7 @@ from backend.config import CONTRACTS_DIR
 from backend.schemas import (
     AnswerIn,
     AnswerOut,
+    AnswerValue,
     ApplicationCreate,
     ApplicationOut,
     ApplicationUpdate,
@@ -517,6 +518,21 @@ def list_answers(conn: sqlite3.Connection, app_id: int) -> list[AnswerOut]:
     ]
 
 
+def _effective_answer_status(
+    ans: AnswerOut, linked_findings: list[FindingOut]
+) -> AnswerValue:
+    """Calcula a conformidade efetiva de uma resposta considerando seus achados vinculados."""
+    if ans.resposta == "falha":
+        if linked_findings and all(f.status == "corrigido" for f in linked_findings):
+            return "ok"
+        return "falha"
+    if ans.resposta == "ok":
+        if any(f.status != "corrigido" for f in linked_findings):
+            return "falha"
+        return "ok"
+    return ans.resposta
+
+
 def get_app_summary(conn: sqlite3.Connection, app_id: int) -> AppSummaryOut:
     por_severidade: dict[SeverityLevel, int] = {
         "critica": 0,
@@ -531,9 +547,12 @@ def get_app_summary(conn: sqlite3.Connection, app_id: int) -> AppSummaryOut:
     }
 
     findings = list_findings(conn, app_id)
+    findings_by_item: dict[str, list[FindingOut]] = {}
     for finding in findings:
         por_severidade[finding.severidade] += 1
         por_status[finding.status] += 1
+        if finding.item_id:
+            findings_by_item.setdefault(finding.item_id, []).append(finding)
 
     total_achados = len(findings)
     answers = list_answers(conn, app_id)
@@ -541,27 +560,33 @@ def get_app_summary(conn: sqlite3.Connection, app_id: int) -> AppSummaryOut:
     por_categoria: dict[str, CategorySummaryCount] = {}
 
     if answers:
-        avaliados = [a for a in answers if a.resposta != "nao_se_aplica"]
+        effective_answers = [
+            (ans, _effective_answer_status(ans, findings_by_item.get(ans.item_id, [])))
+            for ans in answers
+        ]
+        avaliados = [
+            (ans, eff) for ans, eff in effective_answers if eff != "nao_se_aplica"
+        ]
         total_itens_avaliados = len(avaliados)
-        ok_count = sum(1 for a in avaliados if a.resposta == "ok")
+        ok_count = sum(1 for _, eff in avaliados if eff == "ok")
         percentual_atendido = (
             round((ok_count / total_itens_avaliados) * 100.0, 1)
             if total_itens_avaliados > 0
             else 0.0
         )
 
-        for ans in answers:
+        for ans, eff in effective_answers:
             categoria = item_categories.get(ans.item_id, "Geral")
             if categoria not in por_categoria:
                 por_categoria[categoria] = CategorySummaryCount()
             counts = por_categoria[categoria]
-            if ans.resposta == "ok":
+            if eff == "ok":
                 counts.ok += 1
-            elif ans.resposta == "falha":
+            elif eff == "falha":
                 counts.falha += 1
-            elif ans.resposta == "nao_se_aplica":
+            elif eff == "nao_se_aplica":
                 counts.nao_se_aplica += 1
-            elif ans.resposta == "nao_verificado":
+            elif eff == "nao_verificado":
                 counts.nao_verificado += 1
     else:
         total_itens_avaliados = total_achados
