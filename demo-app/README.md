@@ -20,7 +20,7 @@ demo-app/
 
 ---
 
-## 2. Comparação dos Modos (Fase 1)
+## 2. Comparação dos Modos (Fases 1 a 3)
 
 | Controle / Item | Modo `vulnerable` (Antes) | Modo `hardened` (Depois) |
 | :--- | :--- | :--- |
@@ -29,9 +29,12 @@ demo-app/
 | `Strict-Transport-Security` (`HDR-03`) | Ausente | `max-age=31536000; includeSubDomains` |
 | `X-Content-Type-Options` (`HDR-04`) | Ausente | `nosniff` |
 | `Referrer-Policy` (`HDR-05`) | Ausente | `strict-origin-when-cross-origin` |
+| `Permissions-Policy` (`HDR-06`) | Ausente | `camera=(), microphone=(), geolocation=(), payment=(), usb=()` |
 | Cookie `demo_session` (`AUTH-03`) | Sem `HttpOnly`, `Secure` e `SameSite` | `HttpOnly`, `Secure` e `SameSite=Strict` |
 | Banner do servidor (`NET-01`) | Expõe `Server` e `X-Powered-By` | Suprimido (`server_header=False`) |
-| Documentação `/docs` (`EXP-02`) | Habilitada | Desabilitada |
+| Arquivos sensíveis (`EXP-01`) | Expõe `/.git/HEAD` e `/.env` didático sem credenciais reais | Bloqueados (`HTTP 404`) |
+| Painel `/admin` e docs (`EXP-02`) | `/admin`, `/docs`, `/redoc` e `/openapi.json` acessíveis | Desabilitados / bloqueados (`HTTP 404`) |
+| Páginas de erro (`ERR-01`) | Simulam `Traceback` e erro `sqlite3` de debug | Resposta JSON genérica sem stack trace |
 
 ---
 

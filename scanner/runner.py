@@ -6,8 +6,12 @@ from typing import Any
 
 import httpx
 
-from scanner.checks import PASSIVE_CHECKS
-from scanner.http_client import DEFAULT_TIMEOUT, MAX_REDIRECTS, fetch_target
+from scanner.checks import ALL_PASSIVE_PROBE_PATHS, PASSIVE_CHECKS
+from scanner.http_client import (
+    DEFAULT_TIMEOUT,
+    MAX_REDIRECTS,
+    fetch_target_with_probes,
+)
 
 
 def run_checks(
@@ -33,8 +37,9 @@ def run_checks(
         Lista de dicionários no formato ``Answer`` do contrato (``app_id``, ``item_id``,
         ``resposta``, ``origem="scanner"``, ``evidencia``).
     """
-    fetch_result = fetch_target(
+    fetch_result = fetch_target_with_probes(
         url,
+        probe_paths=ALL_PASSIVE_PROBE_PATHS,
         timeout=timeout,
         max_redirects=max_redirects,
         client=client,

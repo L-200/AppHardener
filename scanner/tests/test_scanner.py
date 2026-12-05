@@ -36,6 +36,9 @@ EXPECTED_ITEM_IDS = {
     "AUTH-03",
     "NET-01",
     "DATA-01",
+    "EXP-01",
+    "EXP-02",
+    "ERR-01",
 }
 VALID_ANSWER_VALUES = {"ok", "falha", "nao_se_aplica", "nao_verificado"}
 
@@ -111,7 +114,7 @@ class TestContractCompliance:
             assert item["app_id"] == 1
             assert item["origem"] == "scanner"
             assert item["resposta"] in VALID_ANSWER_VALUES
-            assert isinstance(item["evidencia"], str) and len(item["evidencia"]) > 0
+            assert isinstance(item["evidencia"], str) and 0 < len(item["evidencia"]) <= 2000
 
             # Validação direta no schema Pydantic do módulo backend (P1)
             validated = AnswerIn.model_validate(item)
@@ -453,6 +456,7 @@ class TestLiveLocalHttpServerAndCli:
         assert ETHICAL_USE_NOTICE in captured.err
 
         parsed = json.loads(captured.out)
+        assert len(parsed) == 11
         by_id = _results_by_id(parsed)
         assert by_id["HDR-01"]["resposta"] == "ok"
         assert by_id["HDR-02"]["resposta"] == "ok"
@@ -461,6 +465,9 @@ class TestLiveLocalHttpServerAndCli:
         assert by_id["HDR-05"]["resposta"] == "ok"
         assert by_id["AUTH-03"]["resposta"] == "falha"
         assert by_id["DATA-01"]["resposta"] == "falha"
+        assert by_id["EXP-01"]["resposta"] == "ok"
+        assert by_id["EXP-02"]["resposta"] == "ok"
+        assert by_id["ERR-01"]["resposta"] == "ok"
         assert all(item["app_id"] == 7 for item in parsed)
 
     def test_cli_returns_nonzero_on_invalid_url(self, capsys: pytest.CaptureFixture[str]) -> None:
@@ -469,3 +476,234 @@ class TestLiveLocalHttpServerAndCli:
         assert exit_code == 1
         assert ETHICAL_USE_NOTICE in captured.err
         assert "Erro" in captured.err
+
+
+class TestExposedPathsChecks:
+    """Testes de exposição de arquivos sensíveis (EXP-01) e proteção contra falso positivo."""
+
+    @pytest.mark.parametrize(
+        ("path", "body", "content_type"),
+        [
+            ("/.git/HEAD", "ref: refs/heads/main\n", "text/plain"),
+            ("/.git/HEAD", "0123456789abcdef0123456789abcdef01234567\n", "text/plain"),
+            ("/.env", "APP_ENV=local\nAPP_DEBUG=true\n", "text/plain"),
+            ("/backup.sql", "CREATE TABLE users (id INTEGER PRIMARY KEY);\n", "application/sql"),
+            ("/database.db", "SQLite format 3\x00binary-header", "application/octet-stream"),
+        ],
+    )
+    def test_sensitive_path_with_real_signature_reports_failure(
+        self,
+        path: str,
+        body: str,
+        content_type: str,
+    ) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == path:
+                return httpx.Response(200, headers={"Content-Type": content_type}, text=body)
+            return httpx.Response(404, text="Not Found")
+
+        with _make_mock_client(handler) as client:
+            by_id = _results_by_id(run_checks("https://app.local/", client=client))
+
+        assert by_id["EXP-01"]["resposta"] == "falha"
+        assert path in by_id["EXP-01"]["evidencia"]
+
+    def test_all_sensitive_paths_404_report_ok(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/":
+                return httpx.Response(200, text="<html><body>Home</body></html>")
+            return httpx.Response(404, text="Not Found")
+
+        with _make_mock_client(handler) as client:
+            by_id = _results_by_id(run_checks("https://app.local/", client=client))
+
+        assert by_id["EXP-01"]["resposta"] == "ok"
+
+    def test_spa_catch_all_200_html_does_not_false_positive_exp01(self) -> None:
+        spa_html = "<!DOCTYPE html><html><body><div id='root'>SPA Shell</div></body></html>"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers={"Content-Type": "text/html"}, text=spa_html)
+
+        with _make_mock_client(handler) as client:
+            by_id = _results_by_id(run_checks("https://app.local/", client=client))
+
+        assert by_id["EXP-01"]["resposta"] == "ok"
+
+    def test_html_200_with_env_like_text_does_not_false_positive_exp01(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/.env":
+                return httpx.Response(
+                    200,
+                    headers={"Content-Type": "text/html; charset=utf-8"},
+                    text="<html><body><p>APP_ENV=demo</p></body></html>",
+                )
+            return httpx.Response(404, text="Not Found")
+
+        with _make_mock_client(handler) as client:
+            by_id = _results_by_id(run_checks("https://app.local/", client=client))
+
+        assert by_id["EXP-01"]["resposta"] == "ok"
+
+
+class TestAdminAndDocsChecks:
+    """Testes de exposição de painéis /admin e documentações de API (EXP-02)."""
+
+    @pytest.mark.parametrize(
+        ("path", "body", "content_type"),
+        [
+            (
+                "/admin",
+                "<html><body><h1>Painel Administrativo</h1><p>Gerenciar usuários</p></body></html>",
+                "text/html",
+            ),
+            (
+                "/docs",
+                "<html><body><div id='swagger-ui'>Swagger UI</div></body></html>",
+                "text/html",
+            ),
+            (
+                "/redoc",
+                "<html><body><redoc spec-url='/openapi.json'></redoc></body></html>",
+                "text/html",
+            ),
+            (
+                "/openapi.json",
+                '{"openapi": "3.1.0", "info": {"title": "Demo"}, "paths": {}}',
+                "application/json",
+            ),
+        ],
+    )
+    def test_exposed_admin_or_docs_reports_failure(
+        self,
+        path: str,
+        body: str,
+        content_type: str,
+    ) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == path:
+                return httpx.Response(200, headers={"Content-Type": content_type}, text=body)
+            return httpx.Response(404, text="Not Found")
+
+        with _make_mock_client(handler) as client:
+            by_id = _results_by_id(run_checks("https://app.local/", client=client))
+
+        assert by_id["EXP-02"]["resposta"] == "falha"
+        assert path in by_id["EXP-02"]["evidencia"]
+
+    def test_admin_login_form_and_redirect_are_excluded(self) -> None:
+        def handler_login(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/admin":
+                return httpx.Response(
+                    200,
+                    headers={"Content-Type": "text/html"},
+                    text='<html><body><h1>Painel Administrativo</h1><form><input type="password" name="pwd"></form></body></html>',
+                )
+            return httpx.Response(404, text="Not Found")
+
+        with _make_mock_client(handler_login) as client:
+            by_id = _results_by_id(run_checks("https://app.local/", client=client))
+        assert by_id["EXP-02"]["resposta"] == "ok"
+
+        def handler_redirect(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/admin":
+                return httpx.Response(302, headers={"Location": "/login"})
+            return httpx.Response(404, text="Not Found")
+
+        with _make_mock_client(handler_redirect) as client:
+            by_id = _results_by_id(run_checks("https://app.local/", client=client))
+        assert by_id["EXP-02"]["resposta"] == "ok"
+
+    def test_spa_catch_all_200_html_does_not_false_positive_exp02(self) -> None:
+        spa_html = "<!DOCTYPE html><html><body><div id='app'>Painel Administrativo</div></body></html>"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers={"Content-Type": "text/html"}, text=spa_html)
+
+        with _make_mock_client(handler) as client:
+            by_id = _results_by_id(run_checks("https://app.local/", client=client))
+
+        assert by_id["EXP-02"]["resposta"] == "ok"
+
+
+class TestErrorLeakageChecks:
+    """Testes de vazamento em respostas e páginas de erro (ERR-01)."""
+
+    @pytest.mark.parametrize(
+        ("status_code", "body"),
+        [
+            (404, 'Traceback (most recent call last):\n  File "app.py", line 42, in view\n'),
+            (500, "sqlite3.OperationalError: no such table: users"),
+            (404, "Error page - DEBUG = True - Werkzeug Debugger"),
+            (404, "Internal error running Python/3.12.1 and FastAPI/0.115.0"),
+        ],
+    )
+    def test_error_probe_leaking_internal_details_reports_failure(
+        self,
+        status_code: int,
+        body: str,
+    ) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/":
+                return httpx.Response(200, text="<html><body>Home</body></html>")
+            return httpx.Response(status_code, text=body)
+
+        with _make_mock_client(handler) as client:
+            by_id = _results_by_id(run_checks("https://app.local/", client=client))
+
+        assert by_id["ERR-01"]["resposta"] == "falha"
+
+    def test_initial_response_with_traceback_reports_failure(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/":
+                return httpx.Response(200, text="Traceback (most recent call last):\n  File 'main.py', line 1")
+            return httpx.Response(404, text="Not Found")
+
+        with _make_mock_client(handler) as client:
+            by_id = _results_by_id(run_checks("https://app.local/", client=client))
+
+        assert by_id["ERR-01"]["resposta"] == "falha"
+
+    def test_generic_404_and_clean_home_report_ok(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/":
+                return httpx.Response(200, text="<html><body>Powered by Python/3.12</body></html>")
+            return httpx.Response(404, json={"detail": "Recurso não encontrado."})
+
+        with _make_mock_client(handler) as client:
+            by_id = _results_by_id(run_checks("https://app.local/", client=client))
+
+        assert by_id["ERR-01"]["resposta"] == "ok"
+
+    def test_secondary_probe_http_error_does_not_abort_scan(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/.env":
+                raise httpx.ReadTimeout("probe timeout", request=request)
+            if request.url.path == "/":
+                return httpx.Response(200, text="<html><body>Home</body></html>")
+            return httpx.Response(404, text="Not Found")
+
+        with _make_mock_client(handler) as client:
+            results = run_checks("https://app.local/", client=client)
+
+        assert len(results) == 11
+        by_id = _results_by_id(results)
+        assert by_id["EXP-01"]["resposta"] == "ok"
+        assert by_id["ERR-01"]["resposta"] == "ok"
+
+    def test_bounded_body_read_and_evidence_limit(self) -> None:
+        huge_env = "APP_ENV=demo\n" + ("A=1\n" * 20000)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/.env":
+                return httpx.Response(200, headers={"Content-Type": "text/plain"}, text=huge_env)
+            if request.url.path == "/":
+                return httpx.Response(200, headers={"Content-Security-Policy": "default-src " + " ".join(f"https://host{i}.local" for i in range(200))}, text="ok")
+            return httpx.Response(404, text="Not Found")
+
+        with _make_mock_client(handler) as client:
+            results = run_checks("https://app.local/", client=client)
+
+        assert all(len(item["evidencia"]) <= 2000 for item in results)
+        by_id = _results_by_id(results)
+        assert by_id["EXP-01"]["resposta"] == "falha"

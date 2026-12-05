@@ -64,10 +64,32 @@ class TestVulnerableMode:
         with TestClient(app) as client:
             health = client.get("/health")
             docs = client.get("/docs")
+            redoc = client.get("/redoc")
+            openapi = client.get("/openapi.json")
+            admin = client.get("/admin")
 
         assert health.status_code == 200
         assert health.json()["mode"] == "vulnerable"
         assert docs.status_code == 200
+        assert redoc.status_code == 200
+        assert openapi.status_code == 200
+        assert admin.status_code == 200
+        assert "Painel Administrativo" in admin.text
+
+    def test_exposed_sensitive_files_and_error_leakage_in_vulnerable_mode(self) -> None:
+        app = demo_module.create_app("vulnerable")
+        with TestClient(app) as client:
+            git_head = client.get("/.git/HEAD")
+            env_file = client.get("/.env")
+            not_found = client.get("/rota-inexistente-demo")
+
+        assert git_head.status_code == 200
+        assert "ref: refs/heads/main" in git_head.text
+        assert env_file.status_code == 200
+        assert "APP_ENV=demo-vulnerable" in env_file.text
+        assert not_found.status_code == 404
+        assert "Traceback (most recent call last):" in not_found.text
+        assert "sqlite3.OperationalError" in not_found.text
 
     def test_login_issues_insecure_cookie_and_validates_empty_username(self) -> None:
         app = demo_module.create_app("vulnerable")
@@ -98,6 +120,10 @@ class TestHardenedMode:
         assert response.headers["referrer-policy"] == "strict-origin-when-cross-origin"
         assert "max-age=31536000" in response.headers["strict-transport-security"]
         assert "default-src 'self'" in response.headers["content-security-policy"]
+        assert (
+            response.headers["permissions-policy"]
+            == "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        )
         assert response.headers["cache-control"] == "no-store"
         assert "server" not in response.headers
         assert "x-powered-by" not in response.headers
@@ -115,8 +141,16 @@ class TestHardenedMode:
             assert client.get("/docs").status_code == 404
             assert client.get("/redoc").status_code == 404
             assert client.get("/openapi.json").status_code == 404
+            assert client.get("/admin").status_code == 404
+            assert client.get("/.git/HEAD").status_code == 404
+            assert client.get("/.env").status_code == 404
+            not_found = client.get("/rota-inexistente-demo")
             css = client.get("/static/style.css")
 
+        assert not_found.status_code == 404
+        assert not_found.json() == {"detail": "Recurso não encontrado."}
+        assert "Traceback" not in not_found.text
+        assert "sqlite3" not in not_found.text
         assert css.status_code == 200
         assert "text/css" in css.headers.get("content-type", "")
 
@@ -146,26 +180,64 @@ class TestScannerAgainstDemoApp:
         with TestClient(app, base_url="http://127.0.0.1:8001") as client:
             results = run_checks("http://127.0.0.1:8001/", app_id=1, client=client)
 
+        assert len(results) == 11
         by_id = {item["item_id"]: item for item in results}
-        for item_id in ("HDR-01", "HDR-02", "HDR-03", "HDR-04", "HDR-05", "AUTH-03", "NET-01", "DATA-01"):
+        for item_id in (
+            "HDR-01",
+            "HDR-02",
+            "HDR-03",
+            "HDR-04",
+            "HDR-05",
+            "AUTH-03",
+            "NET-01",
+            "DATA-01",
+            "EXP-01",
+            "EXP-02",
+            "ERR-01",
+        ):
             assert by_id[item_id]["resposta"] == "falha"
 
     def test_scanner_confirms_hardening_on_hardened_demo_app(self) -> None:
         app = demo_module.create_app("hardened")
 
-        # Sobre HTTP local: 7/8 controles corrigidos, restando apenas transporte HTTPS (DATA-01)
+        # Sobre HTTP local: 10/11 controles corrigidos, restando apenas transporte HTTPS (DATA-01)
         with TestClient(app, base_url="http://127.0.0.1:8001") as client:
             http_results = run_checks("http://127.0.0.1:8001/", app_id=1, client=client)
 
+        assert len(http_results) == 11
         http_by_id = {item["item_id"]: item for item in http_results}
-        for item_id in ("HDR-01", "HDR-02", "HDR-03", "HDR-04", "HDR-05", "AUTH-03", "NET-01"):
+        for item_id in (
+            "HDR-01",
+            "HDR-02",
+            "HDR-03",
+            "HDR-04",
+            "HDR-05",
+            "AUTH-03",
+            "NET-01",
+            "EXP-01",
+            "EXP-02",
+            "ERR-01",
+        ):
             assert http_by_id[item_id]["resposta"] == "ok"
         assert http_by_id["DATA-01"]["resposta"] == "falha"
 
-        # Sobre HTTPS (ex.: atrás de proxy TLS): 8/8 controles aprovados
+        # Sobre HTTPS (ex.: atrás de proxy TLS): 11/11 controles aprovados
         with TestClient(app, base_url="https://demo.local") as https_client:
             https_results = run_checks("https://demo.local/", app_id=1, client=https_client)
 
+        assert len(https_results) == 11
         https_by_id = {item["item_id"]: item for item in https_results}
-        for item_id in ("HDR-01", "HDR-02", "HDR-03", "HDR-04", "HDR-05", "AUTH-03", "NET-01", "DATA-01"):
+        for item_id in (
+            "HDR-01",
+            "HDR-02",
+            "HDR-03",
+            "HDR-04",
+            "HDR-05",
+            "AUTH-03",
+            "NET-01",
+            "DATA-01",
+            "EXP-01",
+            "EXP-02",
+            "ERR-01",
+        ):
             assert https_by_id[item_id]["resposta"] == "ok"
