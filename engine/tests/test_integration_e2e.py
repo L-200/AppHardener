@@ -76,29 +76,92 @@ def toggleable_local_target() -> Iterator[tuple[str, dict[str, bool]]]:
 
     class LocalTargetHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            path = self.path.split("?", 1)[0]
             if state["hardened"]:
-                self.send_header(
-                    "Content-Security-Policy",
-                    "default-src 'self'; script-src 'self'; object-src 'none'",
-                )
-                self.send_header("X-Frame-Options", "DENY")
-                self.send_header(
-                    "Strict-Transport-Security",
-                    "max-age=31536000; includeSubDomains",
-                )
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
-                self.send_header(
-                    "Set-Cookie",
-                    "session_id=tok; Path=/; HttpOnly; Secure; SameSite=Strict",
-                )
-            else:
+                if path == "/":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header(
+                        "Content-Security-Policy",
+                        "default-src 'self'; script-src 'self'; object-src 'none'",
+                    )
+                    self.send_header("X-Frame-Options", "DENY")
+                    self.send_header(
+                        "Strict-Transport-Security",
+                        "max-age=31536000; includeSubDomains",
+                    )
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+                    self.send_header(
+                        "Permissions-Policy",
+                        "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+                    )
+                    self.send_header(
+                        "Set-Cookie",
+                        "session_id=tok; Path=/; HttpOnly; Secure; SameSite=Strict",
+                    )
+                    self.end_headers()
+                    self.wfile.write(b"<html><body>Alvo E2E</body></html>")
+                    return
+
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b'{"detail": "Not found"}')
+                return
+
+            if path == "/":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("X-Powered-By", "DemoStack/1.0")
                 self.send_header("Set-Cookie", "session_id=weak; Path=/")
+                self.end_headers()
+                self.wfile.write(b"<html><body>Alvo E2E</body></html>")
+                return
+
+            if path == "/.git/HEAD":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b"ref: refs/heads/main\n")
+                return
+
+            if path == "/.env":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(
+                    b"APP_NAME=EngineE2EDemo\nAPP_ENV=demo-vulnerable\nAPP_DEBUG=true\n"
+                )
+                return
+
+            if path == "/admin":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(
+                    b"<html><body><h1>Painel Administrativo</h1>"
+                    b"<p>Gerenciar usuarios</p></body></html>"
+                )
+                return
+
+            if path == "/docs":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(
+                    b"<html><body><div id='swagger-ui'>Swagger UI</div></body></html>"
+                )
+                return
+
+            self.send_response(404)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.end_headers()
-            self.wfile.write(b"<html><body>Alvo E2E</body></html>")
+            self.wfile.write(
+                b'Traceback (most recent call last):\n'
+                b'  File "e2e_target.py", line 14, in handle\n'
+                b'sqlite3.OperationalError: simulated debug error\n'
+            )
 
         def send_header(self, keyword: str, value: str) -> None:
             if state["hardened"] and keyword.lower() == "server":
@@ -194,7 +257,7 @@ class TestScannerDemoAppToEngineIntegration:
             vuln_answers = run_checks("http://127.0.0.1:8001/", app_id=1, client=demo_client)
 
         vuln_findings = evaluate(vuln_answers)
-        assert len(vuln_findings) == 8
+        assert len(vuln_findings) == 11
         assert {f["item_id"] for f in vuln_findings} == {
             "HDR-01",
             "HDR-02",
@@ -204,10 +267,13 @@ class TestScannerDemoAppToEngineIntegration:
             "AUTH-03",
             "NET-01",
             "DATA-01",
+            "EXP-01",
+            "EXP-02",
+            "ERR-01",
         }
-        # Os dois itens de maior urgência (AUTH-03 e DATA-01: alta + alto + baixo = P1) vêm primeiro
-        assert [f["prioridade"] for f in vuln_findings[:2]] == [1, 1]
-        assert {f["item_id"] for f in vuln_findings[:2]} == {"AUTH-03", "DATA-01"}
+        # Os três itens de maior urgência (EXP-01, AUTH-03 e DATA-01 -> P1) vêm primeiro
+        assert [f["prioridade"] for f in vuln_findings[:3]] == [1, 1, 1]
+        assert [f["item_id"] for f in vuln_findings[:3]] == ["EXP-01", "AUTH-03", "DATA-01"]
 
         hardened_app = demo_module.create_app("hardened")
         with TestClient(hardened_app, base_url="http://127.0.0.1:8001") as demo_client:
@@ -255,7 +321,7 @@ class TestFullEndToEndApiFlow:
 
         # 3. Executar scanner passivo e combinar com respostas manuais (incluindo aliases)
         scan_answers = api_client.post(f"/api/apps/{app_id}/scan").json()
-        assert len(scan_answers) == 8
+        assert len(scan_answers) == 11
 
         combined_answers = [
             *scan_answers,
@@ -284,12 +350,15 @@ class TestFullEndToEndApiFlow:
         put_resp = api_client.put(f"/api/apps/{app_id}/answers", json=combined_answers)
         assert put_resp.status_code == 200
 
-        # 4. Verificar achados gerados e ordenação (SEC-01 crítica/P1 no topo)
+        # 4. Verificar achados gerados e ordenação (EXP-01 scanner e SEC-01 manual, ambos crítica/P1)
         findings = api_client.get(f"/api/apps/{app_id}/findings").json()
-        assert len(findings) == 9
-        assert findings[0]["item_id"] == "SEC-01"
+        assert len(findings) == 12
+        assert findings[0]["item_id"] == "EXP-01"
         assert findings[0]["severidade"] == "critica"
         assert findings[0]["prioridade"] == 1
+        assert findings[1]["item_id"] == "SEC-01"
+        assert findings[1]["severidade"] == "critica"
+        assert findings[1]["prioridade"] == 1
 
         # Filtrar achados por categoria usando o mapeamento real de engine/
         sec_findings = api_client.get(
@@ -301,11 +370,11 @@ class TestFullEndToEndApiFlow:
         # 5. Validar resumo consolidado antes do hardening
         summary_before = api_client.get(f"/api/apps/{app_id}/summary").json()
         assert "Geral" not in summary_before["por_categoria"]
-        # 10 avaliados (9 falhas + 1 ok; ERR-02 nao_se_aplica excluído) -> 10.0%
-        assert summary_before["total_itens_avaliados"] == 10
-        assert summary_before["total_achados"] == 9
-        assert summary_before["percentual_atendido"] == 10.0
-        assert summary_before["por_severidade"]["critica"] == 1
+        # 13 avaliados (12 falhas + 1 ok; ERR-02 nao_se_aplica excluído) -> 7.7%
+        assert summary_before["total_itens_avaliados"] == 13
+        assert summary_before["total_achados"] == 12
+        assert summary_before["percentual_atendido"] == 7.7
+        assert summary_before["por_severidade"]["critica"] == 2
 
         # 6. Simular hardening do alvo + correção manual de SEC-01
         target_state["hardened"] = True
@@ -329,12 +398,12 @@ class TestFullEndToEndApiFlow:
         )
 
         summary_after = api_client.get(f"/api/apps/{app_id}/summary").json()
-        # 9 ok (7 do scanner + AUTH-01 + SEC-01) de 10 avaliados -> 90.0%
-        assert summary_after["percentual_atendido"] == 90.0
+        # 12 ok (10 do scanner + AUTH-01 + SEC-01) de 13 avaliados -> 92.3%
+        assert summary_after["percentual_atendido"] == 92.3
         assert summary_after["por_status"] == {
             "aberto": 1,
             "em_correcao": 0,
-            "corrigido": 8,
+            "corrigido": 11,
         }
 
         # 7. Validar novos itens da Fase 3 cobrindo todas as 4 prioridades (P1..P4) na API real

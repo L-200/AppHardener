@@ -45,32 +45,95 @@ def local_target_server() -> Iterator[tuple[str, dict[str, bool]]]:
 
     class TargetHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            path = self.path.split("?", 1)[0]
             if state["hardened"]:
-                self.send_header(
-                    "Content-Security-Policy",
-                    "default-src 'self'; script-src 'self'; object-src 'none'",
-                )
-                self.send_header("X-Frame-Options", "DENY")
-                self.send_header(
-                    "Strict-Transport-Security",
-                    "max-age=31536000; includeSubDomains",
-                )
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header(
-                    "Referrer-Policy",
-                    "strict-origin-when-cross-origin",
-                )
-                self.send_header(
-                    "Set-Cookie",
-                    "demo_session=securetoken; Path=/; HttpOnly; Secure; SameSite=Strict",
-                )
-            else:
+                if path == "/":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header(
+                        "Content-Security-Policy",
+                        "default-src 'self'; script-src 'self'; object-src 'none'",
+                    )
+                    self.send_header("X-Frame-Options", "DENY")
+                    self.send_header(
+                        "Strict-Transport-Security",
+                        "max-age=31536000; includeSubDomains",
+                    )
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header(
+                        "Referrer-Policy",
+                        "strict-origin-when-cross-origin",
+                    )
+                    self.send_header(
+                        "Permissions-Policy",
+                        "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+                    )
+                    self.send_header(
+                        "Set-Cookie",
+                        "demo_session=securetoken; Path=/; HttpOnly; Secure; SameSite=Strict",
+                    )
+                    self.end_headers()
+                    self.wfile.write(b"<html><body>Target</body></html>")
+                    return
+
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b'{"detail": "Not found"}')
+                return
+
+            if path == "/":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("X-Powered-By", "DemoFramework/1.0")
                 self.send_header("Set-Cookie", "demo_session=weaktoken; Path=/")
+                self.end_headers()
+                self.wfile.write(b"<html><body>Target</body></html>")
+                return
+
+            if path == "/.git/HEAD":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b"ref: refs/heads/main\n")
+                return
+
+            if path == "/.env":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(
+                    b"APP_NAME=TargetDemo\nAPP_ENV=demo-vulnerable\nAPP_DEBUG=true\n"
+                )
+                return
+
+            if path == "/admin":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(
+                    b"<html><body><h1>Painel Administrativo</h1>"
+                    b"<p>Gerenciar usuarios</p></body></html>"
+                )
+                return
+
+            if path == "/docs":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(
+                    b"<html><body><div id='swagger-ui'>Swagger UI</div></body></html>"
+                )
+                return
+
+            self.send_response(404)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.end_headers()
-            self.wfile.write(b"<html><body>Target</body></html>")
+            self.wfile.write(
+                b'Traceback (most recent call last):\n'
+                b'  File "target.py", line 10, in handle\n'
+                b'sqlite3.OperationalError: simulated debug error\n'
+            )
 
         def send_header(self, keyword: str, value: str) -> None:
             if state["hardened"] and keyword.lower() == "server":
@@ -507,7 +570,7 @@ def test_scan_endpoint_and_end_to_end_before_after_hardening(
     scan_resp = client.post(f"/api/apps/{app_id}/scan")
     assert scan_resp.status_code == 200
     scan_results = scan_resp.json()
-    assert len(scan_results) == 8
+    assert len(scan_results) == 11
     assert all(item["app_id"] == app_id for item in scan_results)
     assert all(item["origem"] == "scanner" for item in scan_results)
     assert client.get(f"/api/apps/{app_id}/answers").json() == []
@@ -523,6 +586,9 @@ def test_scan_endpoint_and_end_to_end_before_after_hardening(
         "AUTH-03",
         "NET-01",
         "DATA-01",
+        "EXP-01",
+        "EXP-02",
+        "ERR-01",
     ):
         assert by_id[item_id]["resposta"] == "falha"
 
@@ -531,16 +597,16 @@ def test_scan_endpoint_and_end_to_end_before_after_hardening(
     assert put_resp.status_code == 200
 
     findings_before = client.get(f"/api/apps/{app_id}/findings").json()
-    assert len(findings_before) == 8
+    assert len(findings_before) == 11
     assert all(f["status"] == "aberto" for f in findings_before)
 
     # Resumo consolidado usa as categorias reais do engine/ (sem cair em 'Geral')
     summary_before = client.get(f"/api/apps/{app_id}/summary").json()
     assert summary_before["percentual_atendido"] == 0.0
-    assert summary_before["total_itens_avaliados"] == 8
-    assert summary_before["total_achados"] == 8
+    assert summary_before["total_itens_avaliados"] == 11
+    assert summary_before["total_achados"] == 11
     assert summary_before["por_status"] == {
-        "aberto": 8,
+        "aberto": 11,
         "em_correcao": 0,
         "corrigido": 0,
     }
@@ -549,6 +615,8 @@ def test_scan_endpoint_and_end_to_end_before_after_hardening(
     assert summary_before["por_categoria"]["Autenticação"]["falha"] == 1
     assert summary_before["por_categoria"]["Superfície de Rede"]["falha"] == 1
     assert summary_before["por_categoria"]["Dados Sensíveis"]["falha"] == 1
+    assert summary_before["por_categoria"]["Exposição de Endpoints"]["falha"] == 2
+    assert summary_before["por_categoria"]["Mensagens de Erro"]["falha"] == 1
 
     # 4. Endurecer o alvo local e re-executar com persist=True (antes -> depois)
     target_state["hardened"] = True
@@ -558,20 +626,33 @@ def test_scan_endpoint_and_end_to_end_before_after_hardening(
     )
     assert scan_after_resp.status_code == 200
     after_by_id = {item["item_id"]: item for item in scan_after_resp.json()}
-    for item_id in ("HDR-01", "HDR-02", "HDR-03", "HDR-04", "HDR-05", "AUTH-03", "NET-01"):
+    for item_id in (
+        "HDR-01",
+        "HDR-02",
+        "HDR-03",
+        "HDR-04",
+        "HDR-05",
+        "AUTH-03",
+        "NET-01",
+        "EXP-01",
+        "EXP-02",
+        "ERR-01",
+    ):
         assert after_by_id[item_id]["resposta"] == "ok"
     assert after_by_id["DATA-01"]["resposta"] == "falha"
 
     summary_after = client.get(f"/api/apps/{app_id}/summary").json()
-    assert summary_after["percentual_atendido"] == 87.5
-    assert summary_after["total_itens_avaliados"] == 8
-    assert summary_after["total_achados"] == 8
+    assert summary_after["percentual_atendido"] == 90.9
+    assert summary_after["total_itens_avaliados"] == 11
+    assert summary_after["total_achados"] == 11
     assert summary_after["por_status"] == {
         "aberto": 1,
         "em_correcao": 0,
-        "corrigido": 7,
+        "corrigido": 10,
     }
     assert summary_after["por_categoria"]["Headers de Segurança"]["ok"] == 5
+    assert summary_after["por_categoria"]["Exposição de Endpoints"]["ok"] == 2
+    assert summary_after["por_categoria"]["Mensagens de Erro"]["ok"] == 1
 
 
 def test_scan_endpoint_error_handling(
