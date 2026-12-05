@@ -17,7 +17,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m scanner",
         description=(
             "AppHardener — Scanner passivo de headers de segurança, cookies, "
-            "banner de servidor e redirecionamento HTTPS."
+            "banner de servidor, redirecionamento HTTPS, caminhos sensíveis, "
+            "painéis/docs expostos e vazamento em páginas de erro."
         ),
     )
     parser.add_argument(

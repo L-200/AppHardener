@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
 
@@ -16,10 +17,24 @@ ETHICAL_USE_NOTICE = (
 
 DEFAULT_TIMEOUT = 5.0
 MAX_REDIRECTS = 5
+MAX_BODY_BYTES = 65536
+BASELINE_NOT_FOUND_PATH = "/__apphardener_not_found_probe__"
 USER_AGENT = "AppHardener-PassiveScanner/0.1 (authorized-use-only)"
 
 ALLOWED_SCHEMES: frozenset[str] = frozenset({"http", "https"})
 REDIRECT_STATUS_CODES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
+
+
+@dataclass(frozen=True)
+class ProbeResponse:
+    """Resposta de uma sonda HTTP passiva pontual em caminho específico."""
+
+    path: str
+    url: str
+    status_code: int
+    content_type: str
+    body: str
+    location: str | None = None
 
 
 @dataclass(frozen=True)
@@ -34,6 +49,9 @@ class FetchResult:
     set_cookie_headers: tuple[str, ...]
     redirect_chain: tuple[tuple[str, int, str], ...]
     redirected_to_https: bool
+    body: str = ""
+    not_found_probe: ProbeResponse | None = None
+    path_probes: tuple[ProbeResponse, ...] = ()
 
 
 def validate_target_url(url: str) -> str:
@@ -75,6 +93,24 @@ def _extract_request_path(url: str) -> str:
     return path
 
 
+def _read_bounded_body(response: httpx.Response, max_bytes: int = MAX_BODY_BYTES) -> str:
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_bytes():
+        if not chunk:
+            continue
+        remaining = max_bytes - total
+        if remaining <= 0:
+            break
+        if len(chunk) > remaining:
+            chunks.append(chunk[:remaining])
+            total += remaining
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
 def _perform_passive_fetch(
     client: httpx.Client,
     initial_url: str,
@@ -97,6 +133,9 @@ def _perform_passive_fetch(
             ) as response:
                 status_code = response.status_code
                 headers = httpx.Headers(response.headers.raw)
+                location = headers.get("location")
+                is_redirect = status_code in REDIRECT_STATUS_CODES and bool(location)
+                body = "" if is_redirect else _read_bounded_body(response, MAX_BODY_BYTES)
         except httpx.HTTPError as exc:
             raise ScannerRequestError(
                 f"Falha ao consultar '{current_url}': {exc}"
@@ -106,8 +145,7 @@ def _perform_passive_fetch(
             if cookie_header not in collected_cookies:
                 collected_cookies.append(cookie_header)
 
-        location = headers.get("location")
-        if status_code in REDIRECT_STATUS_CODES and location:
+        if is_redirect and location:
             if hop >= max_redirects:
                 raise ScannerRequestError(
                     f"Limite máximo de redirecionamentos ({max_redirects}) excedido ao consultar '{initial_url}'."
@@ -137,11 +175,45 @@ def _perform_passive_fetch(
             set_cookie_headers=tuple(collected_cookies),
             redirect_chain=tuple(redirect_chain),
             redirected_to_https=redirected_to_https,
+            body=body,
         )
 
     raise ScannerRequestError(
         f"Não foi possível concluir a consulta passiva para '{initial_url}'."
     )
+
+
+def fetch_probe(client: httpx.Client, base_url: str, path: str) -> ProbeResponse:
+    """Executa uma única requisição GET passiva em um caminho específico sem seguir redirecionamentos."""
+    parsed = urlsplit(base_url)
+    root_url = f"{parsed.scheme}://{parsed.netloc}"
+    normalized_path = path if path.startswith("/") else f"/{path}"
+    probe_url = urljoin(root_url, normalized_path)
+
+    try:
+        with client.stream(
+            "GET",
+            probe_url,
+            headers={"User-Agent": USER_AGENT},
+            follow_redirects=False,
+        ) as response:
+            return ProbeResponse(
+                path=normalized_path,
+                url=probe_url,
+                status_code=response.status_code,
+                content_type=response.headers.get("content-type", ""),
+                body=_read_bounded_body(response, MAX_BODY_BYTES),
+                location=response.headers.get("location"),
+            )
+    except httpx.HTTPError:
+        return ProbeResponse(
+            path=normalized_path,
+            url=probe_url,
+            status_code=0,
+            content_type="",
+            body="",
+            location=None,
+        )
 
 
 def fetch_target(
@@ -177,3 +249,60 @@ def fetch_target(
             normalized_url,
             max_redirects=max_redirects,
         )
+
+
+def fetch_target_with_probes(
+    url: str,
+    *,
+    probe_paths: Sequence[str] = (),
+    timeout: float = DEFAULT_TIMEOUT,
+    max_redirects: int = MAX_REDIRECTS,
+    client: httpx.Client | None = None,
+    verify_tls: bool = True,
+) -> FetchResult:
+    """Executa consulta inicial, sonda baseline de rota inexistente e sondas passivas pontuais."""
+    normalized_url = validate_target_url(url)
+
+    if timeout <= 0:
+        raise ValueError("O parâmetro 'timeout' deve ser maior que zero.")
+    if max_redirects < 0:
+        raise ValueError("O parâmetro 'max_redirects' deve ser maior ou igual a zero.")
+
+    def _run_all(active_client: httpx.Client) -> FetchResult:
+        base_result = _perform_passive_fetch(
+            active_client,
+            normalized_url,
+            max_redirects=max_redirects,
+        )
+        not_found_probe = fetch_probe(
+            active_client,
+            base_result.final_url,
+            BASELINE_NOT_FOUND_PATH,
+        )
+        probes = tuple(
+            fetch_probe(active_client, base_result.final_url, path)
+            for path in probe_paths
+        )
+        return FetchResult(
+            initial_url=base_result.initial_url,
+            final_url=base_result.final_url,
+            request_path=base_result.request_path,
+            status_code=base_result.status_code,
+            headers=base_result.headers,
+            set_cookie_headers=base_result.set_cookie_headers,
+            redirect_chain=base_result.redirect_chain,
+            redirected_to_https=base_result.redirected_to_https,
+            body=base_result.body,
+            not_found_probe=not_found_probe,
+            path_probes=probes,
+        )
+
+    if client is not None:
+        return _run_all(client)
+
+    with httpx.Client(
+        timeout=httpx.Timeout(timeout),
+        verify=verify_tls,
+        follow_redirects=False,
+    ) as managed_client:
+        return _run_all(managed_client)

@@ -1,9 +1,12 @@
-"""Aplicação-alvo de demonstração do AppHardener (Módulo P4 - Fase 1).
+"""Aplicação-alvo de demonstração do AppHardener (Módulo P4 - Fases 1 a 3).
 
 Disponibiliza dois modos para demonstração comparativa ("antes e depois"):
-- ``vulnerable``: sem cabeçalhos defensivos, com exposição de banner e cookie inseguro.
+- ``vulnerable``: sem cabeçalhos defensivos, com exposição de banner, cookie inseguro,
+  arquivos sensíveis simulados (/.git/HEAD, /.env), painel /admin, docs /docs e
+  páginas de erro com stack trace/debug simulado.
 - ``hardened``: com CSP, HSTS, X-Frame-Options, X-Content-Type-Options, Referrer-Policy,
-  banner suprimido, documentação interativa desabilitada e cookie com HttpOnly/Secure/SameSite.
+  Permissions-Policy, banner suprimido, rotas sensíveis e docs desabilitadas, erro
+  genérico sem detalhes internos e cookie com HttpOnly/Secure/SameSite.
 
 Aviso ético: aplicação estritamente didática, configurada para escutar apenas em 127.0.0.1.
 """
@@ -21,8 +24,9 @@ from urllib.parse import parse_qs
 
 import uvicorn
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 DemoMode = Literal["vulnerable", "hardened"]
 
@@ -37,6 +41,15 @@ HARDENED_CSP = (
     "style-src 'self'; "
     "object-src 'none'; "
     "frame-ancestors 'none'"
+)
+PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+
+# Conteúdo estritamente fictício e livre de credenciais reais para demonstração didática de EXP-01
+DEMO_ENV_CONTENT = (
+    "APP_NAME=AppHardenerDemo\n"
+    "APP_ENV=demo-vulnerable\n"
+    "APP_DEBUG=true\n"
+    "DEMO_NOTICE=configuracao-ficticia-didatica-sem-credenciais\n"
 )
 
 
@@ -74,9 +87,12 @@ def _render_home_html(*, hardened: bool, feedback: str | None = None) -> str:
         ("Strict-Transport-Security (HDR-03)", "max-age=31536000; includeSubDomains" if hardened else "Ausente"),
         ("X-Content-Type-Options (HDR-04)", "nosniff" if hardened else "Ausente"),
         ("Referrer-Policy (HDR-05)", "strict-origin-when-cross-origin" if hardened else "Ausente"),
+        ("Permissions-Policy (HDR-06)", PERMISSIONS_POLICY if hardened else "Ausente"),
         ("Cookie de sessão (AUTH-03)", "HttpOnly, Secure, SameSite=Strict" if hardened else "Sem flags de proteção"),
         ("Banner do servidor (NET-01)", "Suprimido" if hardened else "Exposto (Server e X-Powered-By)"),
-        ("Docs interativas /docs (EXP-02)", "Desabilitadas" if hardened else "Expostas publicamente"),
+        ("Arquivos sensíveis /.git/HEAD e /.env (EXP-01)", "Bloqueados (HTTP 404)" if hardened else "Expostos publicamente"),
+        ("Painel /admin e docs /docs (EXP-02)", "Desabilitados / bloqueados (HTTP 404)" if hardened else "Expostos publicamente"),
+        ("Páginas de erro (ERR-01)", "Mensagens genéricas sem detalhes internos" if hardened else "Exposição simulada de erro detalhado e modo debug"),
     ]
 
     rows_html = "\n".join(
@@ -168,6 +184,7 @@ def create_app(mode: str = "vulnerable") -> FastAPI:
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+            response.headers["Permissions-Policy"] = PERMISSIONS_POLICY
             response.headers["Cache-Control"] = "no-store"
             if "server" in response.headers:
                 del response.headers["server"]
@@ -217,6 +234,76 @@ def create_app(mode: str = "vulnerable") -> FastAPI:
             "mode": resolved_mode,
             "app": "AppHardener Demo Target",
         }
+
+    if not hardened:
+        @demo_app.get("/.git/HEAD", response_class=PlainTextResponse)
+        def exposed_git_head() -> PlainTextResponse:
+            return PlainTextResponse("ref: refs/heads/main\n")
+
+        @demo_app.get("/.env", response_class=PlainTextResponse)
+        def exposed_env_file() -> PlainTextResponse:
+            return PlainTextResponse(DEMO_ENV_CONTENT)
+
+        @demo_app.get("/admin", response_class=HTMLResponse)
+        def exposed_admin_panel() -> HTMLResponse:
+            admin_html = """<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Painel Administrativo Demo — AppHardener</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main>
+    <h1>Painel Administrativo (Exposto — EXP-02)</h1>
+    <p>Rota administrativa didática acessível sem autenticação no modo vulnerable.</p>
+    <p>Operação simulada: gerenciar usuários de demonstração.</p>
+  </main>
+</body>
+</html>
+"""
+            return HTMLResponse(content=admin_html)
+
+        @demo_app.exception_handler(StarletteHTTPException)
+        async def vulnerable_http_exception_handler(
+            request: Request,
+            exc: StarletteHTTPException,
+        ) -> PlainTextResponse:
+            simulated_trace = (
+                "Traceback (most recent call last):\n"
+                '  File "demo-app/app.py", line 240, in dispatch\n'
+                '    raise RuntimeError("Rota ou recurso não encontrado em modo debug")\n'
+                "sqlite3.OperationalError: simulated debug error (APP_DEBUG=true)\n"
+            )
+            return PlainTextResponse(simulated_trace, status_code=exc.status_code)
+
+        @demo_app.exception_handler(Exception)
+        async def vulnerable_unexpected_exception_handler(
+            request: Request,
+            exc: Exception,
+        ) -> PlainTextResponse:
+            simulated_trace = (
+                "Traceback (most recent call last):\n"
+                '  File "demo-app/app.py", line 255, in handle_request\n'
+                '    raise RuntimeError("Erro interno simulado em modo debug")\n'
+                "sqlite3.OperationalError: simulated debug error (APP_DEBUG=true)\n"
+            )
+            return PlainTextResponse(simulated_trace, status_code=500)
+    else:
+        @demo_app.exception_handler(StarletteHTTPException)
+        async def hardened_http_exception_handler(
+            request: Request,
+            exc: StarletteHTTPException,
+        ) -> JSONResponse:
+            detail = "Recurso não encontrado." if exc.status_code == 404 else "Erro na requisição."
+            return JSONResponse({"detail": detail}, status_code=exc.status_code)
+
+        @demo_app.exception_handler(Exception)
+        async def hardened_unexpected_exception_handler(
+            request: Request,
+            exc: Exception,
+        ) -> JSONResponse:
+            return JSONResponse({"detail": "Erro interno do servidor."}, status_code=500)
 
     return demo_app
 

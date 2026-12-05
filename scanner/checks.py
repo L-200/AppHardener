@@ -1,14 +1,15 @@
-"""Verificações passivas de headers, cookies, banner de servidor e HTTPS (P4 - Fase 1)."""
+"""Verificações passivas de headers, cookies, banner, HTTPS, exposição e erros (P4 - Fase 3)."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
-from scanner.http_client import FetchResult
+from scanner.http_client import FetchResult, ProbeResponse
 
 CONTRACT_ANSWER_FIELDS: tuple[str, ...] = (
     "app_id",
@@ -68,6 +69,59 @@ KNOWN_SERVER_TOKENS: tuple[str, ...] = (
 
 _MAX_AGE_PATTERN = re.compile(r"(?:^|;)\s*max-age\s*=\s*(\d+)(?:\s*;|\s*$)", re.IGNORECASE)
 _VERSION_PATTERN = re.compile(r"/\s*\d|\b\d+\.\d+")
+
+SENSITIVE_EXPOSED_PATHS: tuple[str, ...] = (
+    "/.git/HEAD",
+    "/.env",
+    "/backup.sql",
+    "/database.db",
+)
+ADMIN_AND_DOCS_PATHS: tuple[str, ...] = (
+    "/admin",
+    "/docs",
+    "/redoc",
+    "/openapi.json",
+)
+ALL_PASSIVE_PROBE_PATHS: tuple[str, ...] = SENSITIVE_EXPOSED_PATHS + ADMIN_AND_DOCS_PATHS
+
+_GIT_HEAD_PATTERN = re.compile(
+    r"(?:^ref:\s*refs/|\b[0-9a-f]{40}\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_ENV_LINE_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{1,63}\s*=\s*\S+", re.MULTILINE)
+_SQL_DUMP_PATTERN = re.compile(
+    r"\b(?:CREATE\s+TABLE|INSERT\s+INTO|PRAGMA\s+foreign_keys)\b|--\s*(?:MySQL|PostgreSQL|SQLite)\s+dump",
+    re.IGNORECASE,
+)
+_ADMIN_PANEL_PATTERN = re.compile(
+    r"(?:painel\s+administrativo|admin(?:istration)?\s+(?:panel|console|dashboard)|django\s+administration|gerenciar\s+usu[aá]rios)",
+    re.IGNORECASE,
+)
+_PASSWORD_INPUT_PATTERN = re.compile(r"""type\s*=\s*['"]?password['"]?""", re.IGNORECASE)
+
+_ERROR_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("stack trace Python", re.compile(r"Traceback\s+\(most recent call last\):", re.IGNORECASE)),
+    ("referência de arquivo/linha", re.compile(r'File\s+"[^"]+",\s+line\s+\d+')),
+    (
+        "erro SQL exposto",
+        re.compile(
+            r"sqlite3\.(?:OperationalError|DatabaseError|ProgrammingError|IntegrityError)"
+            r"|SQLSTATE\[|You have an error in your SQL syntax|psycopg2\.\w*Error|pymysql\.err\.",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "modo debug ativo",
+        re.compile(
+            r"\bDEBUG\s*=\s*True\b|Werkzeug\s+Debugger|Server Error in '/' Application|Whoops!\s*There was an error",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_ERROR_VERSION_PATTERN = re.compile(
+    r"\b(?:Python|Werkzeug|FastAPI|Starlette|Django|Flask|Uvicorn|Express|Node\.js|PHP|ASP\.NET)/\d+(?:\.\d+)*",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -447,6 +501,180 @@ def check_https_redirect(result: FetchResult, *, app_id: int | None = None) -> d
     )
 
 
+def _matches_not_found_baseline(probe: ProbeResponse, baseline: ProbeResponse | None) -> bool:
+    if baseline is None:
+        return False
+    if probe.status_code != 200 or baseline.status_code != 200:
+        return False
+    norm_probe = " ".join(probe.body.split())
+    norm_baseline = " ".join(baseline.body.split())
+    return bool(norm_probe) and norm_probe == norm_baseline
+
+
+def _is_html_response(probe: ProbeResponse) -> bool:
+    content_type = probe.content_type.lower()
+    if "html" in content_type:
+        return True
+    stripped = probe.body.lstrip().lower()
+    return stripped.startswith("<!doctype html") or stripped.startswith("<html")
+
+
+def _matches_sensitive_file_signature(probe: ProbeResponse) -> bool:
+    if _is_html_response(probe):
+        return False
+    if probe.path == "/.git/HEAD":
+        return bool(_GIT_HEAD_PATTERN.search(probe.body))
+    if probe.path == "/.env":
+        return bool(_ENV_LINE_PATTERN.search(probe.body))
+    if probe.path == "/backup.sql":
+        return bool(_SQL_DUMP_PATTERN.search(probe.body))
+    if probe.path == "/database.db":
+        return "SQLite format 3" in probe.body[:64]
+    return False
+
+
+def _matches_openapi_signature(probe: ProbeResponse) -> bool:
+    stripped = probe.body.lstrip()
+    if not stripped.startswith("{"):
+        return False
+    try:
+        parsed = json.loads(probe.body)
+    except ValueError:
+        return (
+            '"paths"' in probe.body
+            and ('"openapi"' in probe.body or '"swagger"' in probe.body)
+        )
+    return (
+        isinstance(parsed, dict)
+        and "paths" in parsed
+        and ("openapi" in parsed or "swagger" in parsed)
+    )
+
+
+def _matches_admin_or_docs_signature(probe: ProbeResponse) -> bool:
+    body_lower = probe.body.lower()
+    if probe.path == "/openapi.json":
+        return _matches_openapi_signature(probe)
+    if probe.path == "/docs":
+        return any(
+            marker in body_lower
+            for marker in ("swagger-ui", "swaggeruibundle", "swagger ui", "openapi.json")
+        )
+    if probe.path == "/redoc":
+        return "redoc" in body_lower or "spec-url" in body_lower
+    if probe.path == "/admin":
+        if _PASSWORD_INPUT_PATTERN.search(probe.body):
+            return False
+        return bool(_ADMIN_PANEL_PATTERN.search(probe.body))
+    return False
+
+
+def check_exposed_paths(result: FetchResult, *, app_id: int | None = None) -> dict[str, Any]:
+    """Verifica exposição pública de arquivos sensíveis comuns (EXP-01)."""
+    probe_map = {probe.path: probe for probe in result.path_probes}
+    exposed: list[str] = []
+
+    for path in SENSITIVE_EXPOSED_PATHS:
+        probe = probe_map.get(path)
+        if probe is None or probe.status_code != 200:
+            continue
+        if _matches_not_found_baseline(probe, result.not_found_probe):
+            continue
+        if _matches_sensitive_file_signature(probe):
+            exposed.append(f"GET {probe.path} (HTTP {probe.status_code})")
+
+    if exposed:
+        return _make_answer(
+            "EXP-01",
+            "falha",
+            f"Caminhos ou arquivos sensíveis expostos publicamente: {', '.join(exposed)}.",
+            app_id=app_id,
+        )
+
+    return _make_answer(
+        "EXP-01",
+        "ok",
+        "Nenhum arquivo sensível (.git/HEAD, .env, backup.sql, database.db) exposto nos caminhos verificados.",
+        app_id=app_id,
+    )
+
+
+def check_admin_and_docs(result: FetchResult, *, app_id: int | None = None) -> dict[str, Any]:
+    """Verifica exposição pública de painéis administrativos e docs de API (EXP-02)."""
+    probe_map = {probe.path: probe for probe in result.path_probes}
+    exposed: list[str] = []
+
+    for path in ADMIN_AND_DOCS_PATHS:
+        probe = probe_map.get(path)
+        if probe is None or probe.status_code != 200:
+            continue
+        if _matches_not_found_baseline(probe, result.not_found_probe):
+            continue
+        if _matches_admin_or_docs_signature(probe):
+            exposed.append(f"GET {probe.path} (HTTP {probe.status_code})")
+
+    if exposed:
+        return _make_answer(
+            "EXP-02",
+            "falha",
+            f"Painel administrativo ou documentação interativa exposta publicamente: {', '.join(exposed)}.",
+            app_id=app_id,
+        )
+
+    return _make_answer(
+        "EXP-02",
+        "ok",
+        "Nenhum painel administrativo aberto ou documentação de API (/docs, /redoc, /openapi.json) exposto.",
+        app_id=app_id,
+    )
+
+
+def _find_error_leak_labels(body: str, status_code: int) -> list[str]:
+    if not body:
+        return []
+    labels: list[str] = []
+    for label, pattern in _ERROR_LEAK_PATTERNS:
+        if pattern.search(body):
+            labels.append(label)
+    if status_code >= 400 and _ERROR_VERSION_PATTERN.search(body):
+        labels.append("versão de runtime/framework")
+    return labels
+
+
+def check_error_leakage(result: FetchResult, *, app_id: int | None = None) -> dict[str, Any]:
+    """Verifica vazamento de stack traces, SQL, debug ou versões em respostas de erro (ERR-01)."""
+    findings: list[str] = []
+
+    initial_labels = _find_error_leak_labels(result.body, result.status_code)
+    if initial_labels:
+        findings.append(
+            f"GET {result.request_path} (HTTP {result.status_code}): {', '.join(initial_labels)}"
+        )
+
+    if result.not_found_probe is not None:
+        probe = result.not_found_probe
+        probe_labels = _find_error_leak_labels(probe.body, probe.status_code)
+        if probe_labels:
+            findings.append(
+                f"GET {probe.path} (HTTP {probe.status_code}): {', '.join(probe_labels)}"
+            )
+
+    if findings:
+        return _make_answer(
+            "ERR-01",
+            "falha",
+            f"Vazamento de detalhes internos em respostas/páginas de erro: {'; '.join(findings)}.",
+            app_id=app_id,
+        )
+
+    return _make_answer(
+        "ERR-01",
+        "ok",
+        "Nenhum stack trace, erro SQL ou modo debug detectado na resposta inicial e na rota de erro.",
+        app_id=app_id,
+    )
+
+
 CheckFunction = Callable[..., dict[str, Any]]
 
 PASSIVE_CHECKS: tuple[CheckFunction, ...] = (
@@ -458,4 +686,7 @@ PASSIVE_CHECKS: tuple[CheckFunction, ...] = (
     check_cookies,
     check_server_banner,
     check_https_redirect,
+    check_exposed_paths,
+    check_admin_and_docs,
+    check_error_leakage,
 )

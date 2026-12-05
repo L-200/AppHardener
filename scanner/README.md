@@ -12,9 +12,9 @@ Scanner **passivo** de segurança do **AppHardener** (não é um DAST nem scanne
 scanner/
 ├── __init__.py          # Interface pública (run_checks, ETHICAL_USE_NOTICE, exceções)
 ├── __main__.py          # Suporte a execução direta via `python -m scanner`
-├── cli.py               # CLI isolada para testes e demonstrações (Fase 1)
-├── http_client.py       # Validação de URL e cliente HTTP passivo com redirecionamento controlado
-├── checks.py            # Verificações passivas (headers, cookies, banner, HTTPS)
+├── cli.py               # CLI isolada para testes e demonstrações
+├── http_client.py       # Validação de URL e cliente HTTP passivo com redirecionamento controlado e sondas pontuais
+├── checks.py            # Verificações passivas (headers, cookies, banner, HTTPS, exposição e páginas de erro)
 ├── runner.py            # Orquestrador `run_checks(url)`
 ├── exceptions.py        # Exceções tipadas (`ScannerError`, `ScannerRequestError`)
 └── tests/
@@ -24,9 +24,9 @@ scanner/
 
 ---
 
-## 2. Verificações Implementadas na Fase 1
+## 2. Verificações Passivas Implementadas (11 itens)
 
-Todas as verificações abaixo são executadas a partir da resposta passiva à URL alvo e produzem itens alinhados aos IDs do checklist (`engine/checklist.yaml` e `contracts/checklist.json`):
+O scanner executa 1 requisição inicial (seguindo no máximo `MAX_REDIRECTS`), 1 sonda baseline em rota inexistente (`/__apphardener_not_found_probe__`) para mitigar falsos positivos em SPAs/*catch-all* `200` e 8 sondas `GET` pontuais sem seguir redirecionamentos (10 requisições `GET` no fluxo padrão, leitura limitada a 64 KB). Todas produzem itens alinhados aos IDs do checklist (`engine/checklist.yaml` e `contracts/checklist.json`):
 
 | `item_id` | Verificação Passiva | Critério de Aprovação (`"ok"`) |
 | :--- | :--- | :--- |
@@ -38,8 +38,9 @@ Todas as verificações abaixo são executadas a partir da resposta passiva à U
 | `AUTH-03` | Flags de `Set-Cookie` | Todos os cookies possuem `HttpOnly`, `Secure` e `SameSite` (`Lax` ou `Strict`); retorna `nao_verificado` se não houver cookies |
 | `NET-01` | Banner do servidor (`Server`, `X-Powered-By`) | Ausência de cabeçalhos revelando versão ou tecnologia do servidor/framework |
 | `DATA-01` | HTTPS / Redirecionamento HTTP → HTTPS | Acesso direto em `https://` ou redirecionamento automático (`301`/`302`/`307`/`308`) de `http://` para `https://` |
-
-*(Verificações adicionais de caminhos expostos e páginas de erro serão incorporadas na Fase 3.)*
+| `EXP-01` | Caminhos e arquivos sensíveis | Ausência de exposição em `/.git/HEAD`, `/.env`, `/backup.sql` e `/database.db` (validado por assinatura não-HTML e comparação com rota baseline) |
+| `EXP-02` | Painéis administrativos e docs de API | Ausência de painel `/admin` aberto sem autenticação e de docs `/docs`, `/redoc`, `/openapi.json` acessíveis publicamente |
+| `ERR-01` | Vazamento em respostas e páginas de erro | Ausência de stack traces (`Traceback`), erros SQL (`sqlite3.*Error`, `SQLSTATE`), `DEBUG = True` ou versões de framework/runtime em respostas `4xx`/`5xx` |
 
 ---
 
