@@ -1,10 +1,12 @@
-# Módulo `engine/` (Responsável: P2)
+# Módulo `engine/` (responsável: P2)
 
 Checklist completo de segurança em YAML (mapeado para **OWASP Top 10:2021** e **CWE**) e motor puro em Python para geração de achados com severidade, regra de prioridade final e recomendações detalhadas passo a passo de *hardening* para o **AppHardener**.
 
+> Para a justificativa completa da metodologia (critérios do checklist, matriz completa OWASP/CWE dos 39 controles e fundamentação do modelo de severidade e prioridade), consulte [`docs/metodologia.md`](../docs/metodologia.md) e [`README.md`](../README.md).
+
 ---
 
-## 1. Estrutura do Módulo
+## 1. Estrutura do módulo
 
 ```text
 engine/
@@ -20,21 +22,21 @@ engine/
 
 ---
 
-## 2. Checklist Completo (Fase 3 — 39 Itens)
+## 2. Checklist completo (Fase 3, 39 itens)
 
-O arquivo [`checklist.yaml`](./checklist.yaml) possui **39 itens** (meta da Fase 3: 30 a 40 itens) distribuídos nas 9 categorias definidas no plano de desenvolvimento, mantendo 100% de compatibilidade com os IDs de [`contracts/checklist.json`](../contracts/checklist.json) (`AUTH-01`, `HDR-01`, `HDR-02`, `SEC-01`) e do módulo [`scanner/`](../scanner/README.md) (`HDR-01`–`HDR-05`, `AUTH-03`, `NET-01`, `DATA-01`, `EXP-01`, `EXP-02`, `ERR-01`):
+O arquivo [`checklist.yaml`](./checklist.yaml) possui **39 itens** (meta da Fase 3: 30 a 40 itens) distribuídos nas 9 categorias definidas no plano de desenvolvimento, mantendo 100% de compatibilidade com os IDs de [`contracts/checklist.json`](../contracts/checklist.json) (`AUTH-01`, `HDR-01`, `HDR-02`, `SEC-01`) e do módulo [`scanner/`](../scanner/README.md) (`HDR-01` a `HDR-05`, `AUTH-03`, `NET-01`, `DATA-01`, `EXP-01`, `EXP-02`, `ERR-01`):
 
-| # | Categoria | IDs | Qtd. | Foco Principal |
+| # | Categoria | IDs | Qtd. | Foco principal |
 | :-: | :--- | :--- | :-: | :--- |
 | 1 | **Autenticação** | `AUTH-01` a `AUTH-05` | 5 | Hashing forte, força bruta, cookies de sessão, ciclo de vida/JWT, política de senhas e MFA |
 | 2 | **Autorização** | `AUTHZ-01` a `AUTHZ-04` | 4 | Deny by default no servidor, IDOR/BOLA, RBAC/mass assignment, BFLA em funções admin |
-| 3 | **Credenciais e Segredos** | `SEC-01` a `SEC-04` | 4 | Segredos fora do código, remoção de credenciais padrão, `.gitignore`/gitleaks, rotação e entropia |
-| 4 | **Validação de Entrada** | `VAL-01` a `VAL-07` | 7 | SQLi, XSS, validação/CSRF, Command Injection, Path Traversal/uploads, SSRF/Open Redirect, desserialização segura |
-| 5 | **Headers de Segurança** | `HDR-01` a `HDR-06` | 6 | CSP, X-Frame-Options, HSTS, X-Content-Type-Options, Referrer-Policy, Permissions-Policy |
-| 6 | **Exposição de Endpoints** | `EXP-01` a `EXP-03` | 3 | `.git`/`.env`/backups/SQLite, `/admin` e docs interativas, directory listing/`TRACE`/debug |
-| 7 | **Mensagens de Erro** | `ERR-01` a `ERR-03` | 3 | Debug desativado e ocultação de stack traces, prevenção de enumeração, logging estruturado seguro |
-| 8 | **Dados Sensíveis** | `DATA-01` a `DATA-03` | 3 | HTTPS/TLS e redirecionamento, minimização/`Cache-Control: no-store`, dados em repouso/backups |
-| 9 | **Superfície de Rede** | `NET-01` a `NET-04` | 4 | Banners HTTP, bind `127.0.0.1`/CORS, dependências/SCA, limites de payload/timeouts/não-root |
+| 3 | **Credenciais e segredos** | `SEC-01` a `SEC-04` | 4 | Segredos fora do código, remoção de credenciais padrão, `.gitignore`/gitleaks, rotação e entropia |
+| 4 | **Validação de entrada** | `VAL-01` a `VAL-07` | 7 | SQLi, XSS, validação/CSRF, Command Injection, Path Traversal/uploads, SSRF/Open Redirect, desserialização segura |
+| 5 | **Headers de segurança** | `HDR-01` a `HDR-06` | 6 | CSP, X-Frame-Options, HSTS, X-Content-Type-Options, Referrer-Policy, Permissions-Policy |
+| 6 | **Exposição de endpoints** | `EXP-01` a `EXP-03` | 3 | `.git`/`.env`/backups/SQLite, `/admin` e docs interativas, directory listing/`TRACE`/debug |
+| 7 | **Mensagens de erro** | `ERR-01` a `ERR-03` | 3 | Debug desativado e ocultação de stack traces, prevenção de enumeração, logging estruturado seguro |
+| 8 | **Dados sensíveis** | `DATA-01` a `DATA-03` | 3 | HTTPS/TLS e redirecionamento, minimização/`Cache-Control: no-store`, dados em repouso/backups |
+| 9 | **Superfície de rede** | `NET-01` a `NET-04` | 4 | Banners HTTP, bind `127.0.0.1`/CORS, dependências/SCA, limites de payload/timeouts/não-root |
 
 ### Cobertura OWASP Top 10 (2021)
 
@@ -42,13 +44,13 @@ Todos os 10 grupos do **OWASP Top 10:2021** (`A01:2021` a `A10:2021`) são cober
 
 ---
 
-## 3. Regra de Prioridade Final (Fase 3)
+## 3. Regra de prioridade final (Fase 3)
 
 A severidade segue os valores padronizados em [`contracts/README.md`](../contracts/README.md): `"critica"`, `"alta"`, `"media"` e `"baixa"`.
 
 A prioridade (inteiro de `1` a `4`, onde `1` indica maior urgência) combina **severidade**, **impacto técnico/negócio** e **esforço de correção** (valorizando *quick wins* de baixo esforço), acrescida de **salvaguardas (*guardrails*)** e **critérios determinísticos de desempate**:
 
-### 3.1 Pontuação Composta
+### 3.1 Pontuação composta
 
 ```text
 score = (peso_severidade * 2) + peso_impacto + ajuste_esforco
@@ -60,9 +62,9 @@ score = (peso_severidade * 2) + peso_impacto + ajuste_esforco
 
 Faixa teórica: `2` (`baixa` / `baixo` / `alto`) até `12` (`critica` / `alto` / `baixo`).
 
-### 3.2 Conversão para Faixa de Prioridade e Salvaguardas (*Guardrails*)
+### 3.2 Conversão para faixa de prioridade e salvaguardas (*guardrails*)
 
-| Faixa de Score | Prioridade | Rótulo | Interpretação |
+| Faixa de score | Prioridade | Rótulo | Interpretação |
 | :---: | :---: | :--- | :--- |
 | `score >= 10` | **1** | Imediata | Corrigir antes de expor a aplicação (críticas ou altas *quick wins* de alto impacto) |
 | `7 <= score <= 9` | **2** | Alta | Corrigir no ciclo atual (altas ou médias de alto impacto / *quick wins* médios) |
@@ -70,12 +72,14 @@ Faixa teórica: `2` (`baixa` / `baixo` / `alto`) até `12` (`critica` / `alto` /
 | `score <= 3` | **4** | Baixa | Melhoria contínua / endurecimento complementar |
 
 **Salvaguardas finais (*guardrails*)**:
-1. **Proteção de falhas críticas**: itens com `severidade == "critica"` e `impacto` `alto` ou `medio` permanecem sempre em **Prioridade 1 (Imediata)**, impedindo que esforço elevado rebaixe um risco crítico; mesmo em cenário extremo de baixo impacto, nunca caem abaixo de **Prioridade 2 (Alta)**.
-2. **Teto de severidade baixa**: itens com `severidade == "baixa"` nunca são promovidos acima de **Prioridade 3 (Média)**, evitando que melhorias pontuais disputem o topo da fila com falhas críticas ou altas.
 
-### 3.3 Critério de Ordenação e Desempate (`evaluate`)
+1. **Proteção de falhas críticas**: itens com `severidade == "critica"` e `impacto` `alto` ou `medio` permanecem sempre em **Prioridade 1 (imediata)**, impedindo que esforço elevado rebaixe um risco crítico; mesmo em cenário extremo de baixo impacto, nunca caem abaixo de **Prioridade 2 (alta)**.
+2. **Teto de severidade baixa**: itens com `severidade == "baixa"` nunca são promovidos acima de **Prioridade 3 (média)**, evitando que melhorias pontuais disputem o topo da fila com falhas críticas ou altas.
+
+### 3.3 Critério de ordenação e desempate (`evaluate`)
 
 Quando múltiplos achados são gerados por `evaluate(answers)`, a fila final é ordenada deterministicamente por:
+
 1. `prioridade` crescente (`1` → `4`)
 2. `severidade` decrescente (`critica` → `alta` → `media` → `baixa`)
 3. `score` composto decrescente (`12` → `2`)
@@ -85,7 +89,7 @@ Quando múltiplos achados são gerados por `evaluate(answers)`, a fila final é 
 
 ---
 
-## 4. Interface Pública (Contrato e Auditoria)
+## 4. Interface pública (contrato e auditoria)
 
 ```python
 from engine import (
@@ -105,7 +109,7 @@ achados = evaluate([
         "item_id": "SEC-01",
         "resposta": "falha",
         "origem": "manual",
-        "evidencia": "SECRET_KEY definida diretamente em app.py.",
+        "evidencia": "Chave de sessão definida diretamente em app.py.",
     }
 ])
 
@@ -118,6 +122,7 @@ stats = get_checklist_stats()
 ```
 
 Regras de `evaluate(answers)`:
+
 - Apenas respostas `"falha"` geram achados (com `"status": "aberto"`).
 - Respostas `"ok"`, `"nao_se_aplica"` e `"nao_verificado"` (incluindo aliases em português) não geram achados.
 - Se houver respostas repetidas para o mesmo `(app_id, item_id)`, prevalece a última.
@@ -125,7 +130,7 @@ Regras de `evaluate(answers)`:
 
 ---
 
-## 5. Como Executar os Testes
+## 5. Como executar os testes
 
 Na raiz do repositório (`AppHardener/`):
 

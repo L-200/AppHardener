@@ -148,7 +148,8 @@ Cada integrante é responsável por seu módulo e respectiva documentação inte
 AppHardener/
 ├── README.md                    # Visão geral, instruções de execução e arquitetura (P1)
 ├── docs/
-│   └── arquitetura.md           # Especificação detalhada de arquitetura, ER SQLite e segurança (P1)
+│   ├── arquitetura.md           # Especificação detalhada de arquitetura, ER SQLite e segurança (P1)
+│   └── metodologia.md           # Critérios do checklist, mapeamento OWASP/CWE e modelo de severidade (P2)
 ├── contracts/                   # Contrato de integração e fixtures JSON oficiais (P1 conduz)
 ├── backend/                     # API FastAPI, SQLite, Pydantic, segurança da API e integração (P1)
 ├── engine/                      # Checklist YAML (39 itens), OWASP/CWE e motor de prioridade (P2)
@@ -314,7 +315,43 @@ Todos os payloads seguem o contrato definido em [`contracts/README.md`](./contra
 
 ## 7. Metodologia de avaliação e priorização
 
-Os critérios de elaboração dos 39 itens do checklist, o mapeamento completo para **OWASP Top 10:2021** e **CWE**, bem como a fórmula e justificativa da regra de severidade e prioridade (`score`, *guardrails* e critérios de desempate) são mantidos pelo módulo **`engine/` (P2)**. Consulte [`engine/README.md`](./engine/README.md) para a documentação técnica da metodologia.
+A metodologia do módulo **`engine/` (P2)** combina um checklist curado em YAML com uma regra transparente e auditável de priorização de risco. A especificação completa (incluindo a matriz dos 39 controles, cobertura CWE por item e análise de limitações) está em [`docs/metodologia.md`](./docs/metodologia.md) e na referência técnica de [`engine/README.md`](./engine/README.md).
+
+### 7.1 Critérios do checklist (39 controles em 9 categorias)
+
+- **Escopo orientado a *hardening***: os 39 controles cobrem as 9 áreas do enunciado da Trilha 1 (autenticação, autorização, credenciais e segredos, validação de entrada, headers de segurança, exposição de endpoints, mensagens de erro, dados sensíveis e superfície de rede), sem buscar substituir um DAST ou *pentest* corporativo.
+- **Verificabilidade e correção guiada**: 11 itens podem ser verificados passivamente pelo `scanner/` e 28 são inspecionados manualmente; todos trazem recomendações em 3 a 4 passos objetivos (correção, boas práticas e verificação).
+- **Semântica das respostas**: apenas respostas `"falha"` geram achados (`aberto`); `"nao_se_aplica"` é excluído do denominador de `percentual_atendido`; `"nao_verificado"` entra no denominador para evitar inflar o indicador de conformidade.
+
+### 7.2 Cobertura OWASP Top 10:2021 e CWE
+
+Todos os 10 grupos do **OWASP Top 10:2021** (`A01:2021` a `A10:2021`) são cobertos com referência explícita de **CWE**:
+
+| Grupo OWASP Top 10:2021 | Qtd. | Itens mapeados |
+| :--- | :-: | :--- |
+| `A01:2021` (Broken Access Control) | 5 | `AUTHZ-01` a `AUTHZ-04`, `VAL-05` |
+| `A02:2021` (Cryptographic Failures) | 6 | `SEC-01`, `SEC-03`, `SEC-04`, `DATA-01` a `DATA-03` |
+| `A03:2021` (Injection) | 4 | `VAL-01` a `VAL-04` |
+| `A04:2021` (Insecure Design) | 1 | `NET-04` |
+| `A05:2021` (Security Misconfiguration) | 12 | `HDR-01` a `HDR-06`, `EXP-01` a `EXP-03`, `ERR-01`, `NET-01`, `NET-02` |
+| `A06:2021` (Vulnerable and Outdated Components) | 1 | `NET-03` |
+| `A07:2021` (Identification and Authentication Failures) | 7 | `AUTH-01` a `AUTH-05`, `SEC-02`, `ERR-02` |
+| `A08:2021` (Software and Data Integrity Failures) | 1 | `VAL-07` |
+| `A09:2021` (Security Logging and Monitoring Failures) | 1 | `ERR-03` |
+| `A10:2021` (Server-Side Request Forgery) | 1 | `VAL-06` |
+
+### 7.3 Justificativa da severidade e regra de prioridade
+
+O motor separa **severidade intrínseca** (`critica`: 6 itens, `alta`: 16, `media`: 11, `baixa`: 6, inspirada em critérios CVSS/OWASP) de **prioridade de remediação** (`1` imediata a `4` baixa), calculada pela fórmula composta:
+
+```text
+score = (peso_severidade * 2) + peso_impacto + ajuste_esforco
+```
+
+- **Pesos**: severidade (`critica=4`, `alta=3`, `media=2`, `baixa=1`, multiplicada por `2` para permanecer dominante), impacto (`alto=3`, `medio=2`, `baixo=1`) e esforço (`baixo=+1` para destacar *quick wins*, `medio=0`, `alto=-1`).
+- **Faixas**: `score >= 10` → Prioridade 1 (imediata, 9 itens); `7 a 9` → Prioridade 2 (alta, 21 itens); `4 a 6` → Prioridade 3 (média, 7 itens); `<= 3` → Prioridade 4 (baixa, 2 itens).
+- **Salvaguardas (*guardrails*)**: falhas críticas com impacto médio/alto permanecem sempre em Prioridade 1 (e nunca caem abaixo de Prioridade 2), impedindo rebaixamento por esforço alto; falhas de severidade baixa têm teto em Prioridade 3.
+- **Desempate determinístico**: prioridade → severidade → score → origem confirmada pelo `scanner` antes de `manual` → menor esforço (*quick win*) → `item_id` e `app_id`.
 
 ---
 
