@@ -1,10 +1,12 @@
-# Módulo `backend/` (Responsável: P1)
+# Módulo `backend/` (responsável: P1)
 
 API FastAPI, persistência em SQLite, validação de dados (`Application`, `ChecklistItem`, `Answer`, `Finding`, `Summary`) e integração fim a fim com `engine/` (P2), `frontend/` (P3) e `scanner/` (P4) para o **AppHardener**.
 
+> Para instruções completas de execução em máquina limpa e diagramas de arquitetura, consulte [`README.md`](../README.md) e [`docs/arquitetura.md`](../docs/arquitetura.md).
+
 ---
 
-## 1. Estrutura do Módulo
+## 1. Estrutura do módulo
 
 ```text
 backend/
@@ -25,7 +27,7 @@ backend/
 
 ---
 
-## 2. Endpoints Implementados (Fases 1 a 3)
+## 2. Endpoints implementados (Fases 1 a 3)
 
 | Método | Rota | Descrição |
 | :--- | :--- | :--- |
@@ -50,21 +52,32 @@ backend/
 
 ---
 
-## 3. Controles de Segurança Aplicados na Própria API (Revisão R4)
+## 3. Controles de segurança aplicados na própria API (revisão R4)
 
 - **Bind exclusivo local validado**: `APPHARDENER_HOST` validado para aceitar apenas endereços loopback (`127.0.0.1`, `localhost`, `::1`, padrão `127.0.0.1`) e `APPHARDENER_PORT` validada no intervalo `1..65535` (padrão `8000`).
-- **Validação estrita de entrada e limites defensivos (Pydantic + FastAPI)**: Validação de URLs (`http`/`https` via `AnyHttpUrl`), limites de tamanho, rejeição de campos extras, validação por `Literal` de severidades, respostas e status, além de limite defensivo de lote (`MAX_ANSWERS_BATCH = 200`) em `PUT /api/apps/{app_id}/answers`.
-- **Prevenção de SQL Injection**: Todas as operações no SQLite utilizam exclusivamente consultas parametrizadas (`?`) e `CHECK` constraints no schema.
-- **Cabeçalhos de segurança HTTP completos**: Middleware e handler de erro aplicam `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'self'`, `Referrer-Policy: strict-origin-when-cross-origin`, `Cache-Control: no-store` e `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()` (`HDR-06`).
+- **Validação estrita de entrada e limites defensivos (Pydantic + FastAPI)**: validação de URLs (`http`/`https` via `AnyHttpUrl`), limites de tamanho, rejeição de campos extras, validação por `Literal` de severidades, respostas e status, além de limite defensivo de lote (`MAX_ANSWERS_BATCH = 200`) em `PUT /api/apps/{app_id}/answers`.
+- **Prevenção de SQL Injection**: todas as operações no SQLite utilizam exclusivamente consultas parametrizadas (`?`) e `CHECK` constraints no schema.
+- **Cabeçalhos de segurança HTTP completos**: middleware e handler de erro aplicam `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'self'`, `Referrer-Policy: strict-origin-when-cross-origin`, `Cache-Control: no-store` e `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()` (`HDR-06`).
 - **Documentação interativa desabilitada por padrão**: `/docs`, `/redoc` e `/openapi.json` ficam desabilitados (`404`) por padrão para evitar exposição desnecessária e conflitos com `CSP: default-src 'self'`, podendo ser habilitados explicitamente via `APPHARDENER_ENABLE_DOCS=true`.
-- **Supressão de cabeçalhos de servidor/tecnologia**: Execução via `server_header=False` (`--no-server-header` na CLI do `uvicorn`) e remoção ativa de `Server`, `X-Powered-By`, `X-AspNet-Version` e `X-AspNetMvc-Version` no middleware.
-- **Tratamento seguro de exceções inesperadas**: Exception handler global registra o erro internamente via `logging` e retorna HTTP `500` com JSON genérico (`{"detail": "Erro interno do servidor."}`) sem vazar stack traces, queries SQL ou caminhos internos, preservando os cabeçalhos de segurança.
+- **Supressão de cabeçalhos de servidor/tecnologia**: execução via `server_header=False` (`--no-server-header` na CLI do `uvicorn`) e remoção ativa de `Server`, `X-Powered-By`, `X-AspNet-Version` e `X-AspNetMvc-Version` no middleware.
+- **Tratamento seguro de exceções inesperadas**: exception handler global registra o erro internamente via `logging` e retorna HTTP `500` com JSON genérico (`{"detail": "Erro interno do servidor."}`) sem vazar stack traces, queries SQL ou caminhos internos, preservando os cabeçalhos de segurança.
 - **Uso ético do scanner**: `POST /api/apps/{app_id}/scan` consulta exclusivamente a URL previamente cadastrada na aplicação (nunca URLs arbitrárias enviadas no corpo da requisição).
-- **Serving estático restrito**: Apenas `index.html` e diretórios públicos de assets (`css/`, `js/`) de `frontend/` são expostos.
+- **Serving estático restrito**: apenas `index.html` e diretórios públicos de assets (`css/`, `js/`) de `frontend/` são expostos.
 
 ---
 
-## 4. Como Executar e Testar
+## 4. Variáveis de ambiente
+
+| Variável | Padrão | Descrição |
+| :--- | :--- | :--- |
+| `APPHARDENER_HOST` | `127.0.0.1` | Host de bind validado (apenas loopback: `127.0.0.1`, `localhost`, `::1`) |
+| `APPHARDENER_PORT` | `8000` | Porta TCP (`1..65535`) |
+| `APPHARDENER_DB_PATH` | `backend/apphardener.db` | Caminho do banco SQLite (criado automaticamente se ausente) |
+| `APPHARDENER_ENABLE_DOCS` | `false` | `true` habilita `/docs`, `/redoc` e `/openapi.json` |
+
+---
+
+## 5. Como executar e testar
 
 Na raiz do repositório (`AppHardener/`):
 
@@ -72,7 +85,7 @@ Na raiz do repositório (`AppHardener/`):
 # Executar toda a suíte de testes (backend, engine, scanner, frontend e demo-app)
 .venv/bin/pytest -v
 
-# Iniciar a aplicação completa (API + Frontend) em http://127.0.0.1:8000 sem expor cabeçalho Server
+# Iniciar a aplicação completa (API + frontend) em http://127.0.0.1:8000 sem expor cabeçalho Server
 .venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --no-server-header
 
 # Alternativa direta via módulo Python (já aplica server_header=False e valida HOST/PORT)
