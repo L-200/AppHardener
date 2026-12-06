@@ -1,14 +1,14 @@
-# Contrato de Integração (`contracts/`)
+# Contrato de integração (`contracts/`)
 
 Esta pasta contém os **fixtures JSON** que servem como contrato oficial de dados entre os 4 módulos do **AppHardener** (`backend/`, `engine/`, `frontend/` e `scanner/`).
 
-Durante a **Fase 1**, cada integrante desenvolve e testa seu módulo de forma isolada consumindo ou produzindo dados exatamente neste formato.
+Definidos na Fase 0 para permitir o desenvolvimento isolado na Fase 1, esses arquivos continuam servindo como referência de contrato validada continuamente pela suíte de testes automatizados.
 
 ---
 
-## 1. Entidades e Arquivos de Exemplo
+## 1. Entidades e arquivos de exemplo
 
-| Entidade | Arquivo de Fixture | Campos principais |
+| Entidade | Arquivo de fixture | Campos principais |
 | :--- | :--- | :--- |
 | **Application** | [`applications.json`](./applications.json) | `id`, `nome`, `url`, `descricao`, `stack`, `criada_em` |
 | **ChecklistItem** | [`checklist.json`](./checklist.json) | `id`, `categoria`, `pergunta`, `referencia`, `severidade_base`, `recomendacao` |
@@ -18,7 +18,7 @@ Durante a **Fase 1**, cada integrante desenvolve e testa seu módulo de forma is
 
 ---
 
-## 2. Valores Padronizados (Enums)
+## 2. Valores padronizados (enums)
 
 - **`severidade` / `severidade_base`**: `"critica"` | `"alta"` | `"media"` | `"baixa"`
 - **`resposta` (`Answer`)**: `"ok"` | `"falha"` | `"nao_se_aplica"` | `"nao_verificado"`
@@ -27,22 +27,27 @@ Durante a **Fase 1**, cada integrante desenvolve e testa seu módulo de forma is
 
 ---
 
-## 3. Endpoints da API (Fase 2)
+## 3. Endpoints da API
 
-| Método e Rota | Função | Responsável |
+Os endpoints nucleares definidos no contrato (complementados por rotas CRUD completas, histórico de status e `/health` documentados em [`backend/README.md`](../backend/README.md) e [`docs/arquitetura.md`](../docs/arquitetura.md)):
+
+| Método e rota | Função | Responsável |
 | :--- | :--- | :--- |
-| `GET /api/apps` | Listar aplicações cadastradas | P1 |
-| `POST /api/apps` | Cadastrar nova aplicação | P1 |
-| `GET /api/checklist` | Retornar itens do checklist (via `engine.load_checklist()`) | P2 |
-| `PUT /api/apps/{id}/answers` | Salvar respostas e gerar achados (via `engine.evaluate(answers)`) | P1 + P2 |
-| `GET /api/apps/{id}/findings` | Listar achados da aplicação (com filtros opcionais) | P1 |
-| `PATCH /api/apps/{id}/findings/{finding_id}` | Atualizar status de um achado (`aberto`, `em_correcao`, `corrigido`) | P1 |
-| `POST /api/apps/{id}/scan` | Rodar verificações passivas na URL (via `scanner.run_checks(url)`) | P4 |
+| `GET /health` | Verificar disponibilidade da API | P1 |
+| `GET /api/apps` / `POST /api/apps` | Listar e cadastrar aplicações | P1 |
+| `GET` / `PATCH` / `DELETE /api/apps/{id}` | Consultar, atualizar e remover aplicação | P1 |
+| `GET /api/checklist` | Retornar os 39 itens do checklist (via `engine.load_checklist()`) | P1 + P2 |
+| `GET /api/apps/{id}/answers` | Listar respostas salvas para a aplicação | P1 |
+| `PUT /api/apps/{id}/answers` | Salvar respostas e sincronizar achados (via `engine.evaluate(answers)`) | P1 + P2 |
+| `GET` / `POST /api/apps/{id}/findings` | Listar achados (com filtros) e registrar achado manual | P1 |
+| `GET` / `PATCH` / `DELETE /api/apps/{id}/findings/{finding_id}` | Consultar, atualizar status (`aberto`, `em_correcao`, `corrigido`) ou remover achado | P1 |
+| `GET /api/apps/{id}/findings/{finding_id}/history` | Consultar histórico de transições de status do achado | P1 |
+| `POST /api/apps/{id}/scan` | Rodar verificações passivas na URL cadastrada (via `scanner.run_checks(url)`) | P1 + P4 |
 | `GET /api/apps/{id}/summary` | Dados consolidados do painel e do relatório | P1 |
 
 ---
 
-## 4. Interfaces Python Internas
+## 4. Interfaces Python internas
 
 - **P2 (`engine/`)**:
   - `load_checklist() -> list[dict]`: carrega o YAML e retorna lista de `ChecklistItem`.

@@ -1,55 +1,389 @@
 # AppHardener
 
-Ferramenta local voltada ao diagnóstico de segurança e ao fortalecimento gradual (*hardening*) de aplicações web — **Projeto Integrador (Trilha 1) • ICC330**.
+Ferramenta local voltada ao diagnóstico de segurança e ao fortalecimento gradual (*hardening*) de aplicações web, desenvolvida para o Projeto Integrador (Trilha 1) da disciplina ICC330 (Fundamentos de Cibersegurança e Desenvolvimento Seguro, UFAM).
 
-> **Aviso de uso ético**: O AppHardener e seu módulo de verificação passiva devem ser utilizados exclusivamente em sistemas próprios, locais ou para os quais haja autorização explícita de teste.
+> **Aviso de uso ético**: o AppHardener e seu módulo de verificação passiva devem ser utilizados **exclusivamente** em sistemas próprios, locais ou para os quais haja autorização explícita de teste. O scanner passivo consulta apenas URLs previamente cadastradas na aplicação.
 
 ---
 
-## 1. Estrutura do Repositório e Divisão por Módulo
+## 1. Visão geral e escopo
 
-Cada integrante é responsável por sua própria pasta e se acopla aos demais através do contrato de dados em [`contracts/`](./contracts/README.md):
+Em equipes pequenas, laboratórios acadêmicos ou projetos em desenvolvimento, aplicações web frequentemente entram em operação sem visibilidade clara sobre quais controles de segurança já foram implementados, quais riscos têm maior prioridade e quais correções devem ser executadas primeiro.
 
-```text
-AppHardener/
-├── contracts/       # Contrato de integração e fixtures JSON (P1 conduz / Todos usam)
-├── backend/         # API FastAPI, banco SQLite, validação Pydantic e modelos (P1)
-├── engine/          # Checklist YAML, mapeamento OWASP/CWE e cálculo de severidade (P2)
-├── frontend/        # Interface web HTML/CSS/JS puro, gráficos e relatório imprimível (P3)
-├── scanner/         # Verificações passivas de headers, cookies e caminhos expostos (P4)
-├── demo-app/        # Aplicação-alvo vulnerável/endurecida para demonstração (P4)
-└── .github/         # Pipeline CI com Semgrep/SCA, gitleaks e pytest (P4)
+O **AppHardener** atua como um assistente guiado de diagnóstico e *hardening* que roda localmente com um único comando em `http://127.0.0.1:8000` e permite:
+
+1. **Cadastrar aplicações web** (nome, URL, descrição e stack).
+2. **Aplicar um checklist estruturado de 39 controles** em 9 categorias, mapeado para **OWASP Top 10:2021** e **CWE**.
+3. **Executar verificações HTTP passivas** (11 checks) contra a URL cadastrada para pré-preencher evidências reais de cabeçalhos, cookies, exposição de caminhos e mensagens de erro.
+4. **Gerar e priorizar achados automaticamente**, com severidade (`critica`, `alta`, `media`, `baixa`), prioridade (`1` a `4`) e recomendações passo a passo de correção.
+5. **Acompanhar a evolução do *hardening*** via atualização de status (`aberto` → `em_correcao` → `corrigido`), histórico auditável de transições e recálculo dinâmico do percentual atendido.
+6. **Visualizar o painel consolidado e gerar relatório imprimível** (pronto para salvar em PDF pelo navegador).
+
+### O que a ferramenta não é
+
+Alinhado ao enunciado da Trilha 1, o AppHardener **não** tem como objetivo substituir ferramentas industriais: não é um scanner profissional de vulnerabilidades, não executa *crawling* avançado, não realiza exploração ativa (*pentest*) e não é um DAST completo.
+
+---
+
+## 2. Alinhamento aos requisitos da trilha e disciplinas
+
+| Requisito (Trilha 1) | Módulos | Disciplina do módulo | Como é atendido |
+| :--- | :--- | :--- | :--- |
+| **Cadastro de aplicação ou projeto** | `backend/` (P1) + `frontend/` (P3) | Segurança de Redes | CRUD completo em SQLite (`/api/apps`) com validação de URL `http`/`https` e registro da superfície-alvo |
+| **Checklist de análise de segurança** | `engine/` (P2) + `frontend/` (P3) | Código Seguro e Aplicações Web | 39 itens em 9 categorias (`engine/checklist.yaml`), cobrindo OWASP Top 10:2021 (`A01` a `A10`) e CWE |
+| **Registro de achados** | `backend/` (P1) + `engine/` (P2) | Aplicações Web | Geração automática a partir de respostas `"falha"`, registro manual, status e histórico de correção |
+| **Indicação de severidade e prioridade** | `engine/` (P2) | Fundamentos / Código Seguro | Severidade padronizada e prioridade (`1` a `4`) combinando severidade, impacto, esforço e *guardrails* |
+| **Recomendação de correção** | `engine/` (P2) | Código Seguro | Recomendações técnicas detalhadas em 3 a 4 passos objetivos de *hardening* e verificação |
+| **Visualização consolidada e relatório** | `frontend/` (P3) + `backend/` (P1) | Todas | Painel com gráficos SVG por severidade/status/categoria, `% de hardening` dinâmico e relatório `@media print` |
+| **Diferencial: verificações passivas e demo** | `scanner/` + `demo-app/` (P4) | Segurança de Redes e Aplicações Web | 11 checks HTTP passivos (headers, cookies, banner, HTTPS, caminhos expostos, erros) + alvo `vulnerable`/`hardened` |
+
+---
+
+## 3. Arquitetura da solução
+
+O sistema segue uma arquitetura modular local com **isolamento por contratos de dados** (`contracts/*.json`). A API FastAPI (`backend/`) atua como ponto único de entrada: serve a interface estática (`frontend/`), persiste os dados em SQLite e consome `engine/` e `scanner/` diretamente como bibliotecas Python.
+
+Para o detalhamento completo (modelo entidade-relacionamento do SQLite, tabela integral de endpoints, fronteiras de segurança e decisões arquiteturais), consulte [`docs/arquitetura.md`](./docs/arquitetura.md).
+
+### 3.1 Diagrama de componentes e fluxo de dados
+
+```mermaid
+flowchart TB
+    User["Usuário / navegador web"]
+
+    subgraph LocalHost["Ambiente local (127.0.0.1:8000)"]
+        Frontend["frontend/ (P3): HTML/CSS/JS puro e gráficos SVG"]
+
+        subgraph Backend["backend/ (P1): API FastAPI e middleware de segurança"]
+            Main["main.py: StaticFiles, headers HTTP e handler 500"]
+            Routers["routers/: apps, checklist, findings e scan"]
+            Schemas["schemas.py: validação Pydantic estrita"]
+            Repo["repositories.py: SQL parametrizado e resumo"]
+        end
+
+        Engine["engine/ (P2): load_checklist e evaluate"]
+        YAML[("engine/checklist.yaml: 39 itens OWASP/CWE")]
+        Scanner["scanner/ (P4): run_checks passivo"]
+        DB[("SQLite: backend/apphardener.db")]
+        Contracts[("contracts/*.json: contrato de dados")]
+    end
+
+    subgraph TargetHost["Alvo autorizado (ex.: 127.0.0.1:8001)"]
+        DemoApp["Aplicação-alvo / demo-app (vulnerable ou hardened)"]
+    end
+
+    User -->|"GET / (HTTP local)"| Main
+    Main -->|"Serve index.html, css e js"| Frontend
+    Frontend -->|"REST JSON (/api/*)"| Routers
+    Routers --> Schemas
+    Schemas --> Repo
+    Repo -->|"SQL parametrizado + FK"| DB
+    Routers -->|"load_checklist()"| Engine
+    Repo -->|"evaluate(answers)"| Engine
+    Engine --> YAML
+    Routers -->|"run_checks(url)"| Scanner
+    Scanner -->|"10 GETs passivos, limite 64 KB"| DemoApp
+    Contracts -.->|"Padroniza entidades"| Backend
+    Contracts -.->|"Padroniza entidades"| Engine
+    Contracts -.->|"Padroniza entidades"| Frontend
+    Contracts -.->|"Padroniza entidades"| Scanner
+```
+
+### 3.2 Fluxo principal de diagnóstico e hardening
+
+```mermaid
+sequenceDiagram
+    actor U as Usuário
+    participant F as Frontend (P3)
+    participant B as Backend FastAPI (P1)
+    participant S as Scanner passivo (P4)
+    participant E as Engine YAML (P2)
+    participant DB as SQLite (P1)
+    participant T as Alvo / demo-app
+
+    U->>F: 1. Cadastra aplicação (nome, URL, stack)
+    F->>B: POST /api/apps
+    B->>DB: INSERT applications
+    B-->>F: 201 Created (Application)
+
+    U->>F: 2. Abre tela de checklist
+    F->>B: GET /api/checklist
+    B->>E: load_checklist()
+    E-->>B: 39 itens (9 categorias)
+    B-->>F: 200 OK (ChecklistItem[])
+
+    U->>F: 3. Aciona verificação passiva
+    F->>B: POST /api/apps/{id}/scan
+    B->>S: run_checks(app.url, app_id)
+    S->>T: Requisições GET passivas (11 checks)
+    T-->>S: Cabeçalhos, cookies e respostas HTTP
+    S-->>B: Answer[] (origem="scanner")
+    B-->>F: 200 OK (respostas pré-preenchidas)
+
+    U->>F: 4. Complementa respostas e salva
+    F->>B: PUT /api/apps/{id}/answers
+    B->>E: evaluate(answers)
+    E-->>B: Finding[] priorizados (1 a 4)
+    B->>DB: Transação atômica (answers + findings + history)
+    B-->>F: 200 OK (Answer[])
+
+    U->>F: 5. Aplica correção e atualiza status
+    F->>B: PATCH /api/apps/{id}/findings/{finding_id}
+    B->>DB: UPDATE findings + INSERT finding_status_history
+    B-->>F: 200 OK (Finding)
+
+    U->>F: 6. Consulta painel e relatório PDF
+    F->>B: GET /api/apps/{id}/summary
+    B->>DB: Agrega achados e conformidade efetiva
+    B-->>F: 200 OK (Summary atualizado)
 ```
 
 ---
 
-## 2. Regras de Trabalho da Equipe
+## 4. Estrutura do repositório
 
-1. **Isolamento de pastas**: durante a Fase 1, nenhum módulo edita a pasta do outro.
-2. **Contrato primeiro**: qualquer alteração nos campos de JSON deve ser combinada e refletida primeiro em [`contracts/`](./contracts/README.md).
-3. **Fluxo Git**: trabalhar em branch próprio por pessoa/tarefa e abrir PRs curtos.
-4. **Segurança do repositório**: nunca commitar segredos, tokens ou arquivos `.db`/`.env` (usar `pre-commit` com `gitleaks`).
+Cada integrante é responsável por seu módulo e respectiva documentação interna:
+
+```text
+AppHardener/
+├── README.md                    # Visão geral, instruções de execução e arquitetura (P1)
+├── docs/
+│   └── arquitetura.md           # Especificação detalhada de arquitetura, ER SQLite e segurança (P1)
+├── contracts/                   # Contrato de integração e fixtures JSON oficiais (P1 conduz)
+├── backend/                     # API FastAPI, SQLite, Pydantic, segurança da API e integração (P1)
+├── engine/                      # Checklist YAML (39 itens), OWASP/CWE e motor de prioridade (P2)
+├── frontend/                    # SPA HTML/CSS/JS puro, gráficos SVG e relatório imprimível (P3)
+├── scanner/                     # Scanner HTTP passivo (11 checks) e CLI isolada (P4)
+├── demo-app/                    # Aplicação-alvo didática nos modos vulnerable e hardened (P4)
+├── .github/workflows/           # Pipeline CI: pytest, YAML/JSON/JS, gitleaks, Semgrep e pip-audit (P4)
+├── .pre-commit-config.yaml      # Hooks locais de segurança (gitleaks, detect-private-key, YAML/JSON)
+└── requirements.txt             # Dependências Python do projeto
+```
+
+Documentação específica de cada módulo:
+
+- **Contrato de dados**: [`contracts/README.md`](./contracts/README.md)
+- **Backend e dados (P1)**: [`backend/README.md`](./backend/README.md)
+- **Checklist, metodologia e motor de severidade (P2)**: [`engine/README.md`](./engine/README.md)
+- **Frontend e dashboard (P3)**: [`frontend/README.md`](./frontend/README.md)
+- **Scanner passivo (P4)**: [`scanner/README.md`](./scanner/README.md)
+- **Aplicação-alvo de demonstração (P4)**: [`demo-app/README.md`](./demo-app/README.md)
+- **Pipeline de CI seguro (P4)**: [`.github/workflows/README.md`](./.github/workflows/README.md)
 
 ---
 
-## 3. Configuração do Ambiente Local
+## 5. Instruções de execução em máquina limpa
 
-Requisitos: **Python 3.12+**
+### 5.1 Pré-requisitos
+
+- **Python 3.12+** (com `venv` e `pip`)
+- **Git**
+- Navegador web moderno (Chrome, Firefox ou Edge)
+
+> **Sem Node.js ou etapa de build**: o frontend é composto por HTML, CSS e JavaScript puro servido pela própria API FastAPI. Node.js 20 é opcional e usado apenas para checagem de sintaxe (`node --check`) no CI.
+
+### 5.2 Instalação do ambiente
+
+No terminal, a partir da pasta raiz do repositório (`AppHardener/`):
+
+**Linux / macOS:**
 
 ```bash
-# 1. Criar e ativar ambiente virtual
+# 1. Criar e ativar o ambiente virtual
 python3 -m venv .venv
 source .venv/bin/activate
 
 # 2. Instalar dependências
 pip install -r requirements.txt
 
-# 3. Ativar hooks de pre-commit (gitleaks + validações de YAML/JSON)
+# 3. (Opcional para desenvolvimento) Ativar hooks locais de segurança
 pre-commit install
 ```
 
-Para executar a API localmente (apenas em `127.0.0.1`):
+**Windows (PowerShell):**
+
+```powershell
+# 1. Criar e ativar o ambiente virtual
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+# 2. Instalar dependências
+pip install -r requirements.txt
+```
+
+### 5.3 Iniciar o AppHardener (1 comando)
+
+Com o ambiente virtual ativado, execute na raiz `AppHardener/`:
 
 ```bash
-uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+python -m backend.main
 ```
+
+Alternativa equivalente via Uvicorn (sem expor cabeçalho `Server`):
+
+```bash
+uvicorn backend.main:app --host 127.0.0.1 --port 8000 --no-server-header
+```
+
+Abra no navegador: **`http://127.0.0.1:8000`**
+
+- O servidor escuta **exclusivamente** em interface local (`127.0.0.1:8000`).
+- O banco SQLite (`backend/apphardener.db`) é criado e inicializado automaticamente na primeira execução (`lifespan` → `init_db()`).
+- Verifique a saúde da API em `http://127.0.0.1:8000/health` (retorna `{"status": "ok"}`).
+
+### 5.4 Executar a aplicação-alvo de demonstração (`demo-app`)
+
+Para demonstrar o diagnóstico completo **antes** e **depois** do *hardening*, abra um **segundo terminal** (com o mesmo `.venv` ativado) na raiz `AppHardener/`:
+
+```bash
+# 1. Antes do hardening (modo vulnerável, padrão na porta 8001)
+python demo-app/app.py --mode vulnerable --port 8001
+```
+
+Após diagnosticar a aplicação no AppHardener, encerre o processo (`Ctrl+C`) e suba a versão endurecida na mesma porta:
+
+```bash
+# 2. Depois do hardening (modo endurecido, na mesma URL http://127.0.0.1:8001)
+python demo-app/app.py --mode hardened --port 8001
+```
+
+> **Nota sobre execução local HTTP**: em `http://127.0.0.1:8001` (sem proxy TLS), os 11 checks passivos evoluem de **0/11 ok (0,0%)** no modo `vulnerable` para **10/11 ok (90,9%)** no modo `hardened`; apenas `DATA-01` permanece pendente por não haver terminação HTTPS em loopback local.
+
+### 5.5 Fluxo rápido de uso na interface web
+
+1. **Aplicações (`#/apps`)**: clique em cadastrar aplicação e informe, por exemplo, nome `Portal Demo`, URL `http://127.0.0.1:8001` e stack `Python / FastAPI`.
+2. **Checklist (`#/apps/{id}/checklist`)**: clique em **Rodar verificação passiva** (preenche automaticamente os 11 controles verificáveis via HTTP), responda controles manuais desejados e clique em **Salvar e gerar achados**.
+3. **Achados (`#/apps/{id}/findings`)**: filtre por severidade, status, categoria ou busca textual, consulte as recomendações passo a passo e atualize o status (`aberto` → `em_correcao` → `corrigido`) acompanhando o histórico de transições.
+4. **Painel (`#/apps/{id}/dashboard`)**: visualize o percentual atendido (atualizado em tempo real conforme achados são corrigidos) e os gráficos SVG por severidade, status e categoria.
+5. **Relatório (`#/apps/{id}/report`)**: abra a visão consolidada e use a impressão do navegador (`Ctrl+P` / salvar como PDF).
+
+### 5.6 Executar o scanner passivo via CLI (opcional)
+
+O módulo `scanner/` também pode ser executado de forma independente pela linha de comando:
+
+```bash
+python -m scanner http://127.0.0.1:8001
+```
+
+O aviso de uso ético é exibido em `stderr` e a lista JSON no formato `contracts/answers.json` é impressa em `stdout`.
+
+### 5.7 Variáveis de ambiente
+
+| Variável | Padrão | Valores permitidos e descrição |
+| :--- | :--- | :--- |
+| `APPHARDENER_HOST` | `127.0.0.1` | Apenas endereços loopback (`127.0.0.1`, `localhost`, `::1`); qualquer outro valor é rejeitado na inicialização |
+| `APPHARDENER_PORT` | `8000` | Porta TCP inteira entre `1` e `65535` |
+| `APPHARDENER_DB_PATH` | `backend/apphardener.db` | Caminho alternativo para o banco SQLite (útil para bancos de exemplo ou testes isolados) |
+| `APPHARDENER_ENABLE_DOCS` | `false` | `true` / `1` habilita `/docs`, `/redoc` e `/openapi.json` (desativados por padrão por segurança) |
+| `DEMO_APP_MODE` | `vulnerable` | Modo padrão do `demo-app` (`vulnerable` ou `hardened`) |
+
+Exemplo usando banco de dados alternativo e porta customizada:
+
+```bash
+APPHARDENER_DB_PATH=/tmp/apphardener_demo.db APPHARDENER_PORT=8080 python -m backend.main
+```
+
+### 5.8 Solução de problemas comuns
+
+- **Erro ao abrir `frontend/index.html` direto no navegador (`file://`)**: a interface depende da API local na mesma origem; inicie `python -m backend.main` e acesse `http://127.0.0.1:8000`.
+- **Porta `8000` ou `8001` já em uso**: altere a porta com `APPHARDENER_PORT=8080 python -m backend.main` ou `python demo-app/app.py --port 8002`.
+- **`ValueError` ao definir `APPHARDENER_HOST=0.0.0.0`**: comportamento esperado, pois o backend bloqueia bind fora de loopback por política de segurança.
+- **Reiniciar o ambiente com banco zerado**: encerre o servidor e remova `backend/apphardener.db` (ou aponte `APPHARDENER_DB_PATH` para um novo caminho). O schema é recriado automaticamente na próxima subida.
+
+---
+
+## 6. Resumo da API REST
+
+Todos os payloads seguem o contrato definido em [`contracts/README.md`](./contracts/README.md) e são documentados em detalhes em [`backend/README.md`](./backend/README.md) e [`docs/arquitetura.md`](./docs/arquitetura.md).
+
+| Método | Endpoint | Função |
+| :--- | :--- | :--- |
+| `GET` | `/` | Interface web SPA (`frontend/index.html`) |
+| `GET` | `/health` | Verificação de disponibilidade da API |
+| `GET` | `/api/checklist` | Lista os 39 itens do checklist (`?categoria=...` opcional) |
+| `GET` / `POST` | `/api/apps` | Lista ou cadastra aplicações |
+| `GET` / `PATCH` / `DELETE` | `/api/apps/{app_id}` | Consulta, atualiza ou remove aplicação (cascata em respostas e achados) |
+| `GET` / `PUT` | `/api/apps/{app_id}/answers` | Lista ou salva respostas (máx. 200 por lote) e sincroniza achados via `engine.evaluate()` |
+| `POST` | `/api/apps/{app_id}/scan` | Executa as 11 verificações passivas na URL cadastrada (`?persist=true` opcional) |
+| `GET` / `POST` | `/api/apps/{app_id}/findings` | Lista achados priorizados (filtros: `severidade`, `status`, `categoria`, `item_id`) ou registra achado manual |
+| `GET` / `PATCH` / `DELETE` | `/api/apps/{app_id}/findings/{finding_id}` | Consulta, atualiza `status` (com histórico) ou remove um achado |
+| `GET` | `/api/apps/{app_id}/findings/{finding_id}/history` | Histórico cronológico das transições de status do achado |
+| `GET` | `/api/apps/{app_id}/summary` | Resumo consolidado (`percentual_atendido`, severidade, status e categorias) |
+
+---
+
+## 7. Metodologia de avaliação e priorização
+
+Os critérios de elaboração dos 39 itens do checklist, o mapeamento completo para **OWASP Top 10:2021** e **CWE**, bem como a fórmula e justificativa da regra de severidade e prioridade (`score`, *guardrails* e critérios de desempate) são mantidos pelo módulo **`engine/` (P2)**. Consulte [`engine/README.md`](./engine/README.md) para a documentação técnica da metodologia.
+
+---
+
+## 8. Segurança da própria ferramenta ("aplicar o que prega")
+
+O AppHardener aplica em seu próprio código os controles recomendados pelo checklist:
+
+- **Bind estritamente local**: validação explícita de `APPHARDENER_HOST` (somente `127.0.0.1`, `localhost`, `::1`) e CORS restrito à origem local.
+- **Cabeçalhos de segurança HTTP em todas as respostas** (incluindo erros `500` e assets estáticos): `Content-Security-Policy: default-src 'self'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Cache-Control: no-store` e `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()`.
+- **Redução de superfície de ataque**: `server_header=False` + remoção de `Server`/`X-Powered-By`, `/docs`, `/redoc` e `/openapi.json` desabilitados por padrão, serving estático restrito a `index.html`, `css/` e `js/` (arquivos internos como `README.md` retornam `404`).
+- **Prevenção de SQL Injection e validação estrita**: consultas 100% parametrizadas (`?`) em SQLite, `PRAGMA foreign_keys = ON`, `CHECK` constraints no schema, modelos Pydantic com `extra="forbid"` onde aplicável, validação de URL (`AnyHttpUrl`) e teto de lote (`MAX_ANSWERS_BATCH = 200`).
+- **Tratamento seguro de erros**: handler global retorna `HTTP 500` genérico (`{"detail": "Erro interno do servidor."}`) sem expor *stack traces*, SQL ou caminhos internos.
+- **Frontend resistente a XSS e compatível com CSP estrita**: zero uso de `innerHTML` (apenas `textContent`/`createTextNode`), zero script/estilo inline e zero dependência de CDN externo.
+- **Higiene do motor, scanner e repositório**: `yaml.safe_load`, scanner exclusivamente passivo com teto de requisições e leitura de 64 KB, `.gitignore` bloqueando `.db`/`.env`, hooks `pre-commit` e varredura contínua no CI.
+
+---
+
+## 9. Testes e pipeline de CI seguro
+
+### Executar testes localmente
+
+Na raiz do repositório (`AppHardener/`), com `.venv` ativado:
+
+```bash
+# Suíte completa (backend, engine, frontend, scanner e demo-app)
+pytest -v
+
+# Por módulo individual
+pytest backend/tests -v
+pytest engine/tests -v
+pytest frontend/tests -v
+pytest scanner/tests -v
+pytest demo-app/tests -v
+```
+
+Validações auxiliares equivalentes às executadas no CI:
+
+```bash
+# Validar sintaxe de YAML e JSON de contrato
+python -c "import json, pathlib, yaml; [yaml.safe_load(pathlib.Path(p).read_text(encoding='utf-8')) for p in ('engine/checklist.yaml', '.pre-commit-config.yaml', '.github/workflows/ci.yml')]; [json.loads(p.read_text(encoding='utf-8')) for p in pathlib.Path('contracts').glob('*.json')]"
+
+# (Opcional, requer Node.js) Validar sintaxe do frontend JavaScript
+node --check frontend/js/api.js && node --check frontend/js/app.js
+```
+
+### Pipeline GitHub Actions (`.github/workflows/ci.yml`)
+
+A cada `push` (`main`, `feat/**`) e `pull_request` para `main`, o pipeline executa 4 jobs independentes com `permissions: contents: read`:
+
+1. **`tests`**: Python 3.12 + Node 20, checagem de YAML/JSON, `node --check` e `python -m pytest -v`.
+2. **`gitleaks`**: varredura de segredos em todo o histórico Git (`fetch-depth: 0`).
+3. **`semgrep`**: análise estática SAST (`p/python` e `p/javascript`) sobre os cinco módulos de código.
+4. **`pip-audit`**: auditoria SCA de vulnerabilidades conhecidas nas dependências de `requirements.txt`.
+
+---
+
+## 10. Fluxo de desenvolvimento e evolução futura
+
+### Regras de trabalho da equipe
+
+1. **Isolamento por módulo**: cada integrante é dono de sua pasta e evolui por contratos definidos em [`contracts/`](./contracts/README.md).
+2. **Branches e pull requests curtos**: trabalho em branch dedicado por fase ou tarefa, validado pelo pipeline de CI antes do merge em `main`.
+3. **Sem segredos nem bancos versionados**: nunca commitar credenciais, arquivos `.env` ou bancos `.db` locais (protegido por `.gitignore`, `pre-commit` e `gitleaks`).
+
+### Evolução futura
+
+Funcionalidades fora do escopo do protótipo da disciplina (mantidas como próximos passos):
+
+- Perfis de checklist adaptáveis por tipo de stack (API REST, SPA, monolito server-side).
+- Exportação direta de relatórios em formatos estruturados adicionais (JSON/SARIF/CSV) além do PDF imprimível.
+- Autenticação multiusuário e trilha de auditoria por responsável caso a ferramenta evolua de assistente local para uso em servidor compartilhado por equipe.
+- Suporte a terminação TLS local / proxy reverso documentado para validação completa de HSTS e HTTPS (`HDR-03` e `DATA-01`) no ambiente de demonstração.
