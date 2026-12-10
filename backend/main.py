@@ -3,6 +3,13 @@
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 import logging
+from pathlib import Path
+import sys
+
+if __package__ in (None, ""):
+    _repo_root = str(Path(__file__).resolve().parent.parent)
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response, status
@@ -10,9 +17,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.config import FRONTEND_DIR, HOST, PORT, is_docs_enabled
-from backend.database import init_db
-from backend.routers import apps, checklist, findings, scan
+from backend.config import FRONTEND_DIR, HOST, PORT, is_docs_enabled  # noqa: E402
+from backend.database import init_db  # noqa: E402
+from backend.routers import apps, checklist, findings, scan  # noqa: E402
 
 logger = logging.getLogger("apphardener")
 

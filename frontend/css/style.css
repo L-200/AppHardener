@@ -485,8 +485,8 @@ select:disabled {
 }
 
 .filters .filter-search {
-  flex: 1 1 220px;
-  min-width: 210px;
+  flex: 1 1 260px;
+  min-width: 240px;
 }
 
 .checklist-filters {
@@ -516,6 +516,23 @@ td {
 th {
   font-size: 0.85rem;
   color: var(--muted);
+}
+
+.tablewrap table th:first-child,
+.tablewrap table td:first-child,
+.tablewrap table th:nth-child(3),
+.tablewrap table td:nth-child(3) {
+  white-space: nowrap;
+}
+
+.tablewrap table th:last-child,
+.tablewrap table td:last-child {
+  width: 160px;
+  min-width: 155px;
+}
+
+.tablewrap table td:last-child select {
+  min-width: 136px;
 }
 
 .finding-desc {

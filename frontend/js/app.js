@@ -1118,7 +1118,7 @@ async function viewFindings(app, routeToken) {
   const categoryFilter = createFilterControl('Categoria', 'Todas', [...categories, 'Manual'], {});
   const searchInput = el('input', {
     type: 'search',
-    placeholder: 'Buscar por título, ID, descrição, categoria ou recomendação…',
+    placeholder: 'Buscar por título, ID, categoria ou recomendação…',
     'aria-label': 'Buscar achados',
     oninput: () => drawTable(),
   });

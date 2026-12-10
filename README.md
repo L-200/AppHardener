@@ -4,6 +4,11 @@ Ferramenta local voltada ao diagnóstico de segurança e ao fortalecimento gradu
 
 > **Aviso de uso ético**: o AppHardener e seu módulo de verificação passiva devem ser utilizados **exclusivamente** em sistemas próprios, locais ou para os quais haja autorização explícita de teste. O scanner passivo consulta apenas URLs previamente cadastradas na aplicação.
 
+> **Documentação principal**:
+> - **[Manual de Uso (`docs/manual-de-uso.md`)](./docs/manual-de-uso.md)** — guia passo a passo de instalação, todas as 5 telas da interface web, roteiro "antes e depois", banco de exemplo, CLI e FAQ.
+> - **[Arquitetura e API (`docs/arquitetura.md`)](./docs/arquitetura.md)** — camadas, modelo SQLite, contratos de endpoints e controles de segurança.
+> - **[Metodologia OWASP/CWE (`docs/metodologia.md`)](./docs/metodologia.md)** — critérios dos 39 controles, mapeamento OWASP Top 10:2021 / CWE e fórmula de severidade e prioridade.
+
 ---
 
 ## 1. Visão geral e escopo
@@ -148,6 +153,7 @@ Cada integrante é responsável por seu módulo e respectiva documentação inte
 AppHardener/
 ├── README.md                    # Visão geral, instruções de execução e arquitetura (P1)
 ├── docs/
+│   ├── manual-de-uso.md         # Manual completo de uso (interface web, demo, CLI e FAQ)
 │   ├── arquitetura.md           # Especificação detalhada de arquitetura, ER SQLite e segurança (P1)
 │   └── metodologia.md           # Critérios do checklist, mapeamento OWASP/CWE e modelo de severidade (P2)
 ├── contracts/                   # Contrato de integração e fixtures JSON oficiais (P1 conduz)
@@ -155,7 +161,7 @@ AppHardener/
 ├── engine/                      # Checklist YAML (39 itens), OWASP/CWE e motor de prioridade (P2)
 ├── frontend/                    # SPA HTML/CSS/JS puro, gráficos SVG e relatório imprimível (P3)
 ├── scanner/                     # Scanner HTTP passivo (11 checks) e CLI isolada (P4)
-├── demo-app/                    # Aplicação-alvo didática nos modos vulnerable e hardened (P4)
+├── demo-app/                    # Alvo didático (vulnerable/hardened), example.db, seed_db.py e run_demo_env.py (P4)
 ├── .github/workflows/           # Pipeline CI: pytest, YAML/JSON/JS, gitleaks, Semgrep e pip-audit (P4)
 ├── .pre-commit-config.yaml      # Hooks locais de segurança (gitleaks, detect-private-key, YAML/JSON)
 └── requirements.txt             # Dependências Python do projeto
@@ -163,6 +169,9 @@ AppHardener/
 
 Documentação específica de cada módulo:
 
+- **Manual completo de uso**: [`docs/manual-de-uso.md`](./docs/manual-de-uso.md)
+- **Arquitetura detalhada**: [`docs/arquitetura.md`](./docs/arquitetura.md)
+- **Metodologia e priorização**: [`docs/metodologia.md`](./docs/metodologia.md)
 - **Contrato de dados**: [`contracts/README.md`](./contracts/README.md)
 - **Backend e dados (P1)**: [`backend/README.md`](./backend/README.md)
 - **Checklist, metodologia e motor de severidade (P2)**: [`engine/README.md`](./engine/README.md)
@@ -185,30 +194,38 @@ Documentação específica de cada módulo:
 
 ### 5.2 Instalação do ambiente
 
-No terminal, a partir da pasta raiz do repositório (`AppHardener/`):
+No terminal, clone o repositório e configure o ambiente virtual dentro da pasta `AppHardener/`:
 
 **Linux / macOS:**
 
 ```bash
-# 1. Criar e ativar o ambiente virtual
+# 1. Clonar o repositório e acessar a pasta raiz
+git clone https://github.com/L-200/AppHardener.git
+cd AppHardener
+
+# 2. Criar e ativar o ambiente virtual
 python3 -m venv .venv
 source .venv/bin/activate
 
-# 2. Instalar dependências
+# 3. Instalar dependências
 pip install -r requirements.txt
 
-# 3. (Opcional para desenvolvimento) Ativar hooks locais de segurança
+# 4. (Opcional para desenvolvimento) Ativar hooks locais de segurança
 pre-commit install
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-# 1. Criar e ativar o ambiente virtual
+# 1. Clonar o repositório e acessar a pasta raiz
+git clone https://github.com/L-200/AppHardener.git
+cd AppHardener
+
+# 2. Criar e ativar o ambiente virtual
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
-# 2. Instalar dependências
+# 3. Instalar dependências
 pip install -r requirements.txt
 ```
 
@@ -220,9 +237,11 @@ Com o ambiente virtual ativado, execute na raiz `AppHardener/`:
 python -m backend.main
 ```
 
-Alternativa equivalente via Uvicorn (sem expor cabeçalho `Server`):
+Alternativas equivalentes (todas escutando em `127.0.0.1:8000` sem expor cabeçalho `Server`):
 
 ```bash
+python backend/main.py
+# ou via Uvicorn:
 uvicorn backend.main:app --host 127.0.0.1 --port 8000 --no-server-header
 ```
 
@@ -232,9 +251,47 @@ Abra no navegador: **`http://127.0.0.1:8000`**
 - O banco SQLite (`backend/apphardener.db`) é criado e inicializado automaticamente na primeira execução (`lifespan` → `init_db()`).
 - Verifique a saúde da API em `http://127.0.0.1:8000/health` (retorna `{"status": "ok"}`).
 
-### 5.4 Executar a aplicação-alvo de demonstração (`demo-app`)
+### 5.4 Ambiente de demonstração integrado, banco de exemplo e `demo-app`
 
-Para demonstrar o diagnóstico completo **antes** e **depois** do *hardening*, abra um **segundo terminal** (com o mesmo `.venv` ativado) na raiz `AppHardener/`:
+O repositório traz uma aplicação-alvo didática (`demo-app/`) e um banco SQLite pré-populado (`demo-app/example.db`) com cenários **antes** (`45,9%` atendido) e **após** (`97,3%` atendido) o *hardening*.
+
+#### Opção A — Subir AppHardener + `demo-app` juntos em 1 comando (recomendado para testar rapidamente)
+
+```bash
+# Sobe AppHardener (127.0.0.1:8000) com cópia temporária de example.db + demo-app vulnerable (127.0.0.1:8001)
+python demo-app/run_demo_env.py
+
+# Ou iniciar com banco vazio do zero + demo-app endurecido:
+python demo-app/run_demo_env.py --mode hardened --db fresh
+
+# Validação rápida de inicialização (sobe, valida /health e cabeçalhos e encerra):
+python demo-app/run_demo_env.py --check-only
+```
+
+#### Opção B — Abrir diretamente o banco de exemplo (`demo-app/example.db`)
+
+**Linux / macOS:**
+
+```bash
+APPHARDENER_DB_PATH=demo-app/example.db python -m backend.main
+```
+
+**Windows (PowerShell):**
+
+```powershell
+$env:APPHARDENER_DB_PATH="demo-app/example.db"
+python -m backend.main
+```
+
+Para regenerar `demo-app/example.db` de forma determinística a partir do zero:
+
+```bash
+python demo-app/seed_db.py --force
+```
+
+#### Opção C — Executar o `demo-app` separadamente para o fluxo "antes e depois" ao vivo
+
+Em um **segundo terminal** (com o mesmo `.venv` ativado) na raiz `AppHardener/`:
 
 ```bash
 # 1. Antes do hardening (modo vulnerável, padrão na porta 8001)
@@ -252,11 +309,13 @@ python demo-app/app.py --mode hardened --port 8001
 
 ### 5.5 Fluxo rápido de uso na interface web
 
-1. **Aplicações (`#/apps`)**: clique em cadastrar aplicação e informe, por exemplo, nome `Portal Demo`, URL `http://127.0.0.1:8001` e stack `Python / FastAPI`.
+> Para o **guia detalhado tela a tela** (filtros combinados, semântica das 4 respostas, registro de achado manual, exportação em PDF, roteiro completo "antes e depois" e opções da CLI), consulte o [**Manual de Uso (`docs/manual-de-uso.md`)**](./docs/manual-de-uso.md).
+
+1. **Aplicações (`#/apps`)**: cadastre a aplicação informando, por exemplo, nome `Portal Demo`, URL `http://127.0.0.1:8001` e stack `Python / FastAPI` (também é possível editar ou excluir aplicações cadastradas).
 2. **Checklist (`#/apps/{id}/checklist`)**: clique em **Rodar verificação passiva** (preenche automaticamente os 11 controles verificáveis via HTTP), responda controles manuais desejados e clique em **Salvar e gerar achados**.
-3. **Achados (`#/apps/{id}/findings`)**: filtre por severidade, status, categoria ou busca textual, consulte as recomendações passo a passo e atualize o status (`aberto` → `em_correcao` → `corrigido`) acompanhando o histórico de transições.
+3. **Achados (`#/apps/{id}/findings`)**: filtre por severidade, status, categoria ou busca textual, consulte **Como corrigir** (passos numerados), atualize o status (`Aberto` → `Em correção` → `Corrigido`) acompanhando o **Histórico de status** ou registre achados manuais fora do checklist.
 4. **Painel (`#/apps/{id}/dashboard`)**: visualize o percentual atendido (atualizado em tempo real conforme achados são corrigidos) e os gráficos SVG por severidade, status e categoria.
-5. **Relatório (`#/apps/{id}/report`)**: abra a visão consolidada e use a impressão do navegador (`Ctrl+P` / salvar como PDF).
+5. **Relatório (`#/apps/{id}/report`)**: abra a visão consolidada e clique em **Imprimir ou salvar em PDF** (`Ctrl+P` / salvar como PDF).
 
 ### 5.6 Executar o scanner passivo via CLI (opcional)
 
@@ -280,8 +339,18 @@ O aviso de uso ético é exibido em `stderr` e a lista JSON no formato `contract
 
 Exemplo usando banco de dados alternativo e porta customizada:
 
+**Linux / macOS:**
+
 ```bash
 APPHARDENER_DB_PATH=/tmp/apphardener_demo.db APPHARDENER_PORT=8080 python -m backend.main
+```
+
+**Windows (PowerShell):**
+
+```powershell
+$env:APPHARDENER_DB_PATH="$env:TEMP\apphardener_demo.db"
+$env:APPHARDENER_PORT="8080"
+python -m backend.main
 ```
 
 ### 5.8 Solução de problemas comuns
@@ -365,7 +434,7 @@ O AppHardener aplica em seu próprio código os controles recomendados pelo chec
 - **Prevenção de SQL Injection e validação estrita**: consultas 100% parametrizadas (`?`) em SQLite, `PRAGMA foreign_keys = ON`, `CHECK` constraints no schema, modelos Pydantic com `extra="forbid"` onde aplicável, validação de URL (`AnyHttpUrl`) e teto de lote (`MAX_ANSWERS_BATCH = 200`).
 - **Tratamento seguro de erros**: handler global retorna `HTTP 500` genérico (`{"detail": "Erro interno do servidor."}`) sem expor *stack traces*, SQL ou caminhos internos.
 - **Frontend resistente a XSS e compatível com CSP estrita**: zero uso de `innerHTML` (apenas `textContent`/`createTextNode`), zero script/estilo inline e zero dependência de CDN externo.
-- **Higiene do motor, scanner e repositório**: `yaml.safe_load`, scanner exclusivamente passivo com teto de requisições e leitura de 64 KB, `.gitignore` bloqueando `.db`/`.env`, hooks `pre-commit` e varredura contínua no CI.
+- **Higiene do motor, scanner e repositório**: `yaml.safe_load`, scanner exclusivamente passivo com teto de requisições e leitura de 64 KB, `.gitignore` bloqueando `.env` e bancos `.db` locais (com exceção explícita `!demo-app/*.db` apenas para o banco didático `demo-app/example.db`), hooks `pre-commit` e varredura contínua no CI.
 
 ---
 
@@ -399,7 +468,7 @@ node --check frontend/js/api.js && node --check frontend/js/app.js
 
 ### Pipeline GitHub Actions (`.github/workflows/ci.yml`)
 
-A cada `push` (`main`, `feat/**`) e `pull_request` para `main`, o pipeline executa 4 jobs independentes com `permissions: contents: read`:
+A cada `push` (`main`, `feat/**`, `fix/**`, `docs/**`, `test/**`) e `pull_request` para `main`, o pipeline executa 4 jobs independentes com `permissions: contents: read`:
 
 1. **`tests`**: Python 3.12 + Node 20, checagem de YAML/JSON, `node --check` e `python -m pytest -v`.
 2. **`gitleaks`**: varredura de segredos em todo o histórico Git (`fetch-depth: 0`).
@@ -414,7 +483,7 @@ A cada `push` (`main`, `feat/**`) e `pull_request` para `main`, o pipeline execu
 
 1. **Isolamento por módulo**: cada integrante é dono de sua pasta e evolui por contratos definidos em [`contracts/`](./contracts/README.md).
 2. **Branches e pull requests curtos**: trabalho em branch dedicado por fase ou tarefa, validado pelo pipeline de CI antes do merge em `main`.
-3. **Sem segredos nem bancos versionados**: nunca commitar credenciais, arquivos `.env` ou bancos `.db` locais (protegido por `.gitignore`, `pre-commit` e `gitleaks`).
+3. **Sem segredos nem bancos locais versionados**: nunca commitar credenciais, arquivos `.env` ou bancos `.db` pessoais (protegido por `.gitignore`, `pre-commit` e `gitleaks`; a única exceção controlada em `.gitignore` é `!demo-app/*.db` para o banco didático determinístico `demo-app/example.db`).
 
 ### Evolução futura
 
