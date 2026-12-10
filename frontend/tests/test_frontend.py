@@ -199,6 +199,7 @@ def test_frontend_respects_strict_csp_and_xss_hygiene() -> None:
     assert "@page" in css_source
     assert "table-header-group" in css_source
     assert "break-inside: avoid" in css_source
+    assert ".tablewrap table td:last-child select" in css_source
 
     # Dica de execução local alinhada com supressão do header Server
     assert "--no-server-header" in api_source

@@ -2,7 +2,7 @@
 
 Documentação técnica da metodologia de diagnóstico, critérios de seleção do checklist, mapeamento OWASP/CWE e justificativa do modelo de severidade e prioridade do **AppHardener** (Projeto Integrador, Trilha 1, ICC330, UFAM), consolidada na Fase 4 pelo módulo de checklist e severidade (P2).
 
-> Para instruções de execução e visão geral do projeto, consulte [`README.md`](../README.md). Para a arquitetura de software e persistência, consulte [`docs/arquitetura.md`](./arquitetura.md). Para a interface Python do motor, consulte [`engine/README.md`](../engine/README.md).
+> Para instruções de execução e visão geral do projeto, consulte [`README.md`](../README.md). Para o guia passo a passo de uso da ferramenta, consulte [`docs/manual-de-uso.md`](./manual-de-uso.md). Para a arquitetura de software e persistência, consulte [`docs/arquitetura.md`](./arquitetura.md). Para a interface Python do motor, consulte [`engine/README.md`](../engine/README.md).
 
 ---
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -441,6 +442,27 @@ class TestCleanMachineLiveFlow:
                 check_only=True,
             )
 
+    def test_backend_main_runs_directly_as_script(self, tmp_path: Path) -> None:
+        api_port = _get_free_loopback_port()
+        api_url = f"http://127.0.0.1:{api_port}"
+        api_env = {
+            **os.environ,
+            "APPHARDENER_HOST": "127.0.0.1",
+            "APPHARDENER_PORT": str(api_port),
+            "APPHARDENER_DB_PATH": str(tmp_path / "direct_script.db"),
+        }
+        proc: subprocess.Popen[bytes] | None = None
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, str(REPO_ROOT / "backend" / "main.py")],
+                cwd=str(REPO_ROOT),
+                env=api_env,
+            )
+            health = _wait_health(f"{api_url}/health")
+            assert health.json() == {"status": "ok"}
+        finally:
+            _stop_proc(proc)
+
 
 class TestDeliveryHygieneAndCi:
     """Valida requisitos de CI, pre-commit, .gitignore e fixtures de contrato."""
@@ -494,3 +516,39 @@ class TestDeliveryHygieneAndCi:
         assert [AnswerOut.model_validate(item) for item in answers_data]
         assert [FindingOut.model_validate(item) for item in findings_data]
         assert AppSummaryOut.model_validate(summary_data)
+
+    def test_readme_user_manual_and_internal_markdown_links_are_valid(self) -> None:
+        readme_path = REPO_ROOT / "README.md"
+        manual_path = REPO_ROOT / "docs" / "manual-de-uso.md"
+        arch_path = REPO_ROOT / "docs" / "arquitetura.md"
+        methodology_path = REPO_ROOT / "docs" / "metodologia.md"
+
+        for doc_path in (readme_path, manual_path, arch_path, methodology_path):
+            assert doc_path.is_file(), f"Documentação obrigatória ausente: {doc_path}"
+            assert doc_path.stat().st_size > 500
+
+        readme_text = readme_path.read_text(encoding="utf-8")
+        for expected_ref in (
+            "docs/manual-de-uso.md",
+            "demo-app/run_demo_env.py",
+            "demo-app/example.db",
+            "git clone",
+        ):
+            assert expected_ref in readme_text, (
+                f"Referência esperada ausente no README.md: {expected_ref}"
+            )
+
+        markdown_docs = [readme_path, *sorted((REPO_ROOT / "docs").glob("*.md"))]
+        for md_file in markdown_docs:
+            content = md_file.read_text(encoding="utf-8")
+            for match in re.finditer(r"\[[^\]]+\]\(([^)]+)\)", content):
+                target = match.group(1).strip()
+                if target.startswith(("http://", "https://", "#", "mailto:")):
+                    continue
+                path_part = target.split("#", 1)[0]
+                if not path_part:
+                    continue
+                resolved = (md_file.parent / path_part).resolve()
+                assert resolved.exists(), (
+                    f"Link quebrado em {md_file.relative_to(REPO_ROOT)}: {target}"
+                )

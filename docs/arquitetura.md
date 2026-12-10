@@ -2,7 +2,7 @@
 
 Documentação técnica da arquitetura do **AppHardener** (Projeto Integrador, Trilha 1, ICC330, UFAM), consolidada na Fase 4 pelo módulo de backend e dados (P1).
 
-> Para visão geral, guia rápido de instalação e instruções de execução em máquina limpa, consulte [`README.md`](../README.md).
+> Para visão geral e guia rápido de instalação, consulte [`README.md`](../README.md). Para o guia passo a passo de operação da interface web, demonstração e CLI, consulte [`docs/manual-de-uso.md`](./manual-de-uso.md). Para a metodologia de avaliação e priorização, consulte [`docs/metodologia.md`](./metodologia.md).
 
 ---
 
