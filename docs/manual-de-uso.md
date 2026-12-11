@@ -49,7 +49,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 
 # 3. Instalar as dependências
-pip install -r requirements.txt
+python3 -m pip install -r requirements.txt
 ```
 
 #### Windows (PowerShell)
@@ -64,8 +64,10 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
 # 3. Instalar as dependências
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
+
+> **Dica no Linux / WSL (Ubuntu/Debian)**: se `python3 -m venv .venv` falhar por falta de `ensurepip`, instale o suporte a ambientes virtuais (`sudo apt update && sudo apt install -y python3-venv`), remova a pasta `.venv` incompleta e repita o passo 2. No WSL, prefira clonar o projeto no sistema de arquivos Linux (`~`) em vez de `/mnt/c/...` e confirme que `(.venv)` aparece no prompt.
 
 > **Dica no Windows**: se o PowerShell bloquear a execução de scripts locais ao rodar `Activate.ps1`, execute uma vez `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` ou chame o Python diretamente por `.\.venv\Scripts\python.exe`.
 
@@ -87,7 +89,7 @@ Acesse **`http://127.0.0.1:8000`** no navegador.
 - O servidor escuta **apenas** em interface local (`127.0.0.1:8000`) e suprime o cabeçalho HTTP `Server`.
 - Alternativas equivalentes:
   - `python backend/main.py`
-  - `uvicorn backend.main:app --host 127.0.0.1 --port 8000 --no-server-header`
+  - `python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --no-server-header`
 
 ### Modo B — Ambiente completo de demonstração em 1 comando (recomendado para teste rápido)
 
