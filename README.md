@@ -216,7 +216,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 
 # 3. Instalar dependências
-pip install -r requirements.txt
+python3 -m pip install -r requirements.txt
 
 # 4. (Opcional para desenvolvimento) Ativar hooks locais de segurança
 pre-commit install
@@ -234,8 +234,10 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
 # 3. Instalar dependências
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
+
+> **Dica no Linux / WSL (Ubuntu/Debian)**: se `python3 -m venv .venv` falhar por ausência do `ensurepip`, instale o pacote do sistema (`sudo apt update && sudo apt install -y python3-venv`), remova a pasta `.venv` incompleta e repita o passo 2. No WSL, prefira clonar o repositório no sistema de arquivos Linux (`~`) em vez de `/mnt/c/...` e confirme que o prompt exibe `(.venv)` antes de instalar as dependências.
 
 ### 5.3 Iniciar o AppHardener (1 comando)
 
@@ -250,7 +252,7 @@ Alternativas equivalentes (todas escutando em `127.0.0.1:8000` sem expor cabeça
 ```bash
 python backend/main.py
 # ou via Uvicorn:
-uvicorn backend.main:app --host 127.0.0.1 --port 8000 --no-server-header
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --no-server-header
 ```
 
 Abra no navegador: **`http://127.0.0.1:8000`**
